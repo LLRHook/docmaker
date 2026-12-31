@@ -147,7 +147,7 @@ def test_to_dict_structure():
 
 def test_from_yaml():
     """Test loading config from a YAML file."""
-    with tempfile.NamedTemporaryFile(mode="w", suffix=".yaml", delete=False) as f:
+    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", suffix=".yaml", delete=False) as f:
         yaml.dump(
             {
                 "source_dir": "/tmp/src",
@@ -165,7 +165,7 @@ def test_from_yaml():
 
 def test_from_yaml_empty_file():
     """Test loading config from an empty YAML file returns defaults."""
-    with tempfile.NamedTemporaryFile(mode="w", suffix=".yaml", delete=False) as f:
+    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", suffix=".yaml", delete=False) as f:
         f.write("")
         f.flush()
         cfg = DocmakerConfig.from_yaml(Path(f.name))
@@ -193,7 +193,7 @@ def test_save_and_load():
 
 def test_load_with_explicit_path():
     """Test load() with an explicit config path."""
-    with tempfile.NamedTemporaryFile(mode="w", suffix=".yaml", delete=False) as f:
+    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", suffix=".yaml", delete=False) as f:
         yaml.dump({"llm": {"model": "explicit"}}, f)
         f.flush()
         cfg = DocmakerConfig.load(Path(f.name))
@@ -217,7 +217,8 @@ def test_load_finds_default_paths():
         os.chdir(tmpdir)
         try:
             config_path = Path(tmpdir) / "docmaker.yaml"
-            yaml.dump({"llm": {"model": "found-it"}}, open(config_path, "w"))
+            with open(config_path, "w", encoding="utf-8") as f:
+                yaml.dump({"llm": {"model": "found-it"}}, f)
 
             cfg = DocmakerConfig.load()
             assert cfg.llm.model == "found-it"

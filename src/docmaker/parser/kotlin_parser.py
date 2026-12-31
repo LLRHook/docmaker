@@ -43,8 +43,8 @@ class KotlinParser(BaseParser):
 
     def parse(self, file: SourceFile) -> FileSymbols:
         """Parse a Kotlin file and extract all symbols."""
-        content = self.read_file_content(file.path)
-        tree = self._parser.parse(content.encode("utf-8"))
+        content = self.read_file_bytes(file.path)
+        tree = self._parser.parse(content)
 
         symbols = FileSymbols(file=file)
         symbols.package = self._extract_package(tree.root_node, content)
@@ -54,10 +54,6 @@ class KotlinParser(BaseParser):
         symbols.endpoints = self._extract_endpoints_from_classes(symbols.classes, symbols.package)
 
         return symbols
-
-    def _get_node_text(self, node: Node, content: str) -> str:
-        """Get the text content of a node."""
-        return content[node.start_byte : node.end_byte]
 
     def _extract_package(self, root: Node, content: str) -> str | None:
         """Extract the package declaration."""

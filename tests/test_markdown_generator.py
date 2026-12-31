@@ -329,7 +329,7 @@ class TestMOCGeneration:
         service_moc = None
         for moc in moc_files:
             if "service" in moc.name:
-                service_moc = moc.read_text()
+                service_moc = moc.read_text(encoding="utf-8")
                 break
 
         assert service_moc is not None
@@ -357,7 +357,7 @@ class TestMOCGeneration:
         assert moc_files
 
         for moc_path in moc_files:
-            content = moc_path.read_text()
+            content = moc_path.read_text(encoding="utf-8")
             assert "  - MOC" in content
             assert "  - package" in content
 
@@ -396,7 +396,7 @@ class TestMOCGeneration:
         example_moc = None
         for moc in moc_files:
             if "MOC - example" in moc.name:
-                example_moc = moc.read_text()
+                example_moc = moc.read_text(encoding="utf-8")
                 break
 
         assert example_moc is not None
@@ -426,7 +426,7 @@ class TestMOCGeneration:
         service_moc = None
         for moc in moc_files:
             if "service" in moc.name:
-                service_moc = moc.read_text()
+                service_moc = moc.read_text(encoding="utf-8")
                 break
 
         assert service_moc is not None
@@ -481,7 +481,7 @@ class TestMOCGeneration:
         controller_moc = None
         for moc in moc_files:
             if "controller" in moc.name:
-                controller_moc = moc.read_text()
+                controller_moc = moc.read_text(encoding="utf-8")
                 break
 
         assert controller_moc is not None
@@ -582,7 +582,7 @@ class TestWikiLinks:
         gen = MarkdownGenerator(output_config, st)
         gen.generate_all()
 
-        index = (output_dir / "index.md").read_text()
+        index = (output_dir / "index.md").read_text(encoding="utf-8")
         assert "[[UserService]]" in index
 
 
@@ -614,7 +614,7 @@ class TestVaultStructure:
 
         md_files = [f for f in generated if "MOC" not in f.name and f.name != "index.md"]
         assert len(md_files) == 1
-        assert "src/main/java/com/example" in str(md_files[0])
+        assert "src/main/java/com/example" in md_files[0].as_posix()
 
     def test_flat_structure_when_mirror_disabled(self, output_dir):
         """Without mirroring, files should be flat in output directory."""
@@ -804,7 +804,7 @@ def test_file_doc_contains_frontmatter(output_dir, symbol_table):
     gen = MarkdownGenerator(config, symbol_table)
     gen.generate_all()
 
-    doc = (output_dir / "src" / "main" / "UserController.md").read_text()
+    doc = (output_dir / "src" / "main" / "UserController.md").read_text(encoding="utf-8")
     assert doc.startswith("---")
     assert "title: UserController" in doc
     assert "language: java" in doc
@@ -817,7 +817,7 @@ def test_file_doc_contains_class(output_dir, symbol_table):
     gen = MarkdownGenerator(config, symbol_table)
     gen.generate_all()
 
-    doc = (output_dir / "src" / "main" / "UserController.md").read_text()
+    doc = (output_dir / "src" / "main" / "UserController.md").read_text(encoding="utf-8")
     assert "## Class: `UserController`" in doc
     assert "Handles user operations." in doc
     assert "`@RestController`" in doc
@@ -829,7 +829,7 @@ def test_file_doc_contains_method(output_dir, symbol_table):
     gen = MarkdownGenerator(config, symbol_table)
     gen.generate_all()
 
-    doc = (output_dir / "src" / "main" / "UserController.md").read_text()
+    doc = (output_dir / "src" / "main" / "UserController.md").read_text(encoding="utf-8")
     assert "#### `getUser()`" in doc
     assert "Get a user by ID." in doc
 
@@ -840,7 +840,7 @@ def test_file_doc_contains_fields(output_dir, symbol_table):
     gen = MarkdownGenerator(config, symbol_table)
     gen.generate_all()
 
-    doc = (output_dir / "src" / "main" / "UserController.md").read_text()
+    doc = (output_dir / "src" / "main" / "UserController.md").read_text(encoding="utf-8")
     assert "`userService`" in doc
 
 
@@ -850,7 +850,7 @@ def test_file_doc_contains_imports(output_dir, symbol_table):
     gen = MarkdownGenerator(config, symbol_table)
     gen.generate_all()
 
-    doc = (output_dir / "src" / "main" / "UserController.md").read_text()
+    doc = (output_dir / "src" / "main" / "UserController.md").read_text(encoding="utf-8")
     assert "## Imports" in doc
 
 
@@ -860,7 +860,7 @@ def test_file_doc_contains_endpoints(output_dir, symbol_table):
     gen = MarkdownGenerator(config, symbol_table)
     gen.generate_all()
 
-    doc = (output_dir / "src" / "main" / "UserController.md").read_text()
+    doc = (output_dir / "src" / "main" / "UserController.md").read_text(encoding="utf-8")
     assert "## REST Endpoints" in doc
     assert "`/api/users/{id}`" in doc
 
@@ -871,7 +871,7 @@ def test_file_doc_contains_function(output_dir, symbol_table):
     gen = MarkdownGenerator(config, symbol_table)
     gen.generate_all()
 
-    doc = (output_dir / "src" / "main" / "UserController.md").read_text()
+    doc = (output_dir / "src" / "main" / "UserController.md").read_text(encoding="utf-8")
     assert "## Function: `utilMethod()`" in doc
 
 
@@ -881,7 +881,7 @@ def test_file_doc_source_snippets_enabled(output_dir, symbol_table):
     gen = MarkdownGenerator(config, symbol_table)
     gen.generate_all()
 
-    doc = (output_dir / "src" / "main" / "UserController.md").read_text()
+    doc = (output_dir / "src" / "main" / "UserController.md").read_text(encoding="utf-8")
     assert "<details>" in doc
     assert "Source Code" in doc
 
@@ -892,7 +892,7 @@ def test_file_doc_source_snippets_disabled(output_dir, symbol_table):
     gen = MarkdownGenerator(config, symbol_table)
     gen.generate_all()
 
-    doc = (output_dir / "src" / "main" / "UserController.md").read_text()
+    doc = (output_dir / "src" / "main" / "UserController.md").read_text(encoding="utf-8")
     assert "<details>" not in doc
 
 
@@ -986,7 +986,7 @@ def test_index_categorizes_classes(output_dir, symbol_table):
     gen = MarkdownGenerator(config, symbol_table)
     gen.generate_all()
 
-    index = (output_dir / "index.md").read_text()
+    index = (output_dir / "index.md").read_text(encoding="utf-8")
     assert "## Controllers" in index
     assert "[[UserController]]" in index
 
@@ -997,7 +997,7 @@ def test_frontmatter_tags(output_dir, symbol_table):
     gen = MarkdownGenerator(config, symbol_table)
     gen.generate_all()
 
-    doc = (output_dir / "src" / "main" / "UserController.md").read_text()
+    doc = (output_dir / "src" / "main" / "UserController.md").read_text(encoding="utf-8")
     assert "controller" in doc
     assert "java" in doc
     assert "backend" in doc

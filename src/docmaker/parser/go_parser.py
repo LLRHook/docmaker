@@ -55,8 +55,8 @@ class GoParser(BaseParser):
 
     def parse(self, file: SourceFile) -> FileSymbols:
         """Parse a Go file and extract all symbols."""
-        content = self.read_file_content(file.path)
-        tree = self._parser.parse(content.encode("utf-8"))
+        content = self.read_file_bytes(file.path)
+        tree = self._parser.parse(content)
 
         symbols = FileSymbols(file=file)
         symbols.package = self._extract_package(tree.root_node, content)
@@ -70,10 +70,6 @@ class GoParser(BaseParser):
         self._attach_methods_to_structs(tree.root_node, content, file.path, symbols.classes)
 
         return symbols
-
-    def _get_node_text(self, node: Node, content: str) -> str:
-        """Get the text content of a node."""
-        return content[node.start_byte : node.end_byte]
 
     def _extract_package(self, root: Node, content: str) -> str | None:
         """Extract the package declaration."""

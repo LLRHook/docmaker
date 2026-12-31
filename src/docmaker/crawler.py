@@ -1,13 +1,19 @@
 """File crawler for traversing repositories and identifying source files."""
 
+from __future__ import annotations
+
 import hashlib
 import os
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pathspec
 
 from docmaker.config import DocmakerConfig
 from docmaker.models import FileCategory, Language, SourceFile
+
+if TYPE_CHECKING:
+    from docmaker.cache import CacheManager
 
 
 class FileCrawler:
@@ -16,6 +22,9 @@ class FileCrawler:
     def __init__(self, config: DocmakerConfig):
         self.config = config
         self.source_dir = config.source_dir.resolve()
+        self._include_extensions = frozenset(
+            ext.lower() for ext in config.crawler.include_extensions
+        )
         self._gitignore_spec: pathspec.PathSpec | None = None
         self._custom_spec: pathspec.PathSpec | None = None
         self._load_ignore_patterns()
@@ -27,7 +36,7 @@ class FileCrawler:
         if self.config.crawler.respect_gitignore:
             gitignore_path = self.source_dir / ".gitignore"
             if gitignore_path.exists():
-                with open(gitignore_path) as f:
+                with open(gitignore_path, encoding="utf-8", errors="replace") as f:
                     patterns.extend(
                         line.strip() for line in f if line.strip() and not line.startswith("#")
                     )
@@ -66,31 +75,33 @@ class FileCrawler:
                 "gitignore", self.config.crawler.custom_ignore_patterns
             )
 
-    def _should_ignore(self, path: Path) -> bool:
+    def _should_ignore(self, path: Path, is_dir: bool = False) -> bool:
         """Check if a path should be ignored based on patterns."""
         try:
             relative = path.relative_to(self.source_dir)
-            relative_str = str(relative).replace("\\", "/")
+            relative_str = relative.as_posix()
         except ValueError:
             return True
 
-        if self._gitignore_spec and self._gitignore_spec.match_file(relative_str):
+        candidates = (relative_str, f"{relative_str}/") if is_dir else (relative_str,)
+
+        if self._gitignore_spec and any(self._gitignore_spec.match_file(c) for c in candidates):
             return True
 
-        if self._custom_spec and self._custom_spec.match_file(relative_str):
+        if self._custom_spec and any(self._custom_spec.match_file(c) for c in candidates):
             return True
 
         return False
 
     def _is_relevant_extension(self, path: Path) -> bool:
         """Check if the file has a relevant extension."""
-        return path.suffix.lower() in self.config.crawler.include_extensions
+        return path.suffix.lower() in self._include_extensions
 
     def _compute_hash(self, path: Path) -> str:
         """Compute SHA256 hash of file contents."""
         sha256 = hashlib.sha256()
         with open(path, "rb") as f:
-            for chunk in iter(lambda: f.read(8192), b""):
+            for chunk in iter(lambda: f.read(65536), b""):
                 sha256.update(chunk)
         return sha256.hexdigest()
 
@@ -109,7 +120,7 @@ class FileCrawler:
 
     def _categorize_by_path(self, path: Path) -> FileCategory:
         """Quick categorization based on file path patterns."""
-        path_str = str(path).lower().replace("\\", "/")
+        path_str = "/" + str(path).lower().replace("\\", "/").lstrip("/")
 
         test_patterns = [
             "/test/",
@@ -177,23 +188,28 @@ class FileCrawler:
 
         return FileCategory.UNKNOWN
 
-    def crawl(self) -> list[SourceFile]:
-        """Crawl the source directory and return a list of relevant files."""
+    def crawl(self, cache: CacheManager | None = None) -> list[SourceFile]:
+        """Crawl the source directory and return a list of relevant files.
+
+        When *cache* is supplied, files whose size and mtime match a trusted
+        cache entry reuse the cached content hash and category without
+        re-reading file contents from disk.
+        """
         files: list[SourceFile] = []
         max_size = self.config.crawler.max_file_size_kb * 1024
 
         for root, dirs, filenames in os.walk(self.source_dir):
             root_path = Path(root)
 
-            dirs[:] = [d for d in dirs if not self._should_ignore(root_path / d)]
+            dirs[:] = sorted(d for d in dirs if not self._should_ignore(root_path / d, is_dir=True))
 
-            for filename in filenames:
+            for filename in sorted(filenames):
                 file_path = root_path / filename
 
-                if self._should_ignore(file_path):
+                if not self._is_relevant_extension(file_path):
                     continue
 
-                if not self._is_relevant_extension(file_path):
+                if self._should_ignore(file_path, is_dir=False):
                     continue
 
                 try:
@@ -201,20 +217,34 @@ class FileCrawler:
                     if stat.st_size > max_size:
                         continue
                     size_bytes = stat.st_size
+                    mtime_ns = stat.st_mtime_ns
                 except OSError:
                     continue
 
                 relative_path = file_path.relative_to(self.source_dir)
                 language = Language.from_extension(file_path.suffix)
-                category = self._categorize_by_path(file_path)
 
-                header_content = ""
-                if self.config.llm.enabled:
-                    header_content = self._read_header(
-                        file_path, self.config.crawler.header_lines_for_classification
-                    )
+                cached = (
+                    cache.can_trust_stat(relative_path, size_bytes, mtime_ns)
+                    if cache is not None
+                    else None
+                )
 
-                file_hash = self._compute_hash(file_path)
+                if cached is not None:
+                    file_hash = cached.hash
+                    try:
+                        category = FileCategory(cached.category)
+                    except ValueError:
+                        category = self._categorize_by_path(relative_path)
+                    header_content = ""
+                else:
+                    category = self._categorize_by_path(relative_path)
+                    header_content = ""
+                    if self.config.llm.enabled and category == FileCategory.UNKNOWN:
+                        header_content = self._read_header(
+                            file_path, self.config.crawler.header_lines_for_classification
+                        )
+                    file_hash = self._compute_hash(file_path)
 
                 source_file = SourceFile(
                     path=file_path,
@@ -224,6 +254,7 @@ class FileCrawler:
                     size_bytes=size_bytes,
                     hash=file_hash,
                     header_content=header_content,
+                    mtime_ns=mtime_ns,
                 )
                 files.append(source_file)
 

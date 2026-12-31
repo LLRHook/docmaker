@@ -27,13 +27,16 @@ class MarkdownGenerator:
         self.linker = ImportLinker(symbol_table)
         self.output_dir = config.output_dir
 
-    def generate_all(self) -> list[Path]:
-        """Generate documentation for all files in the symbol table."""
+    def generate_all(self, only_files: set[Path] | None = None) -> list[Path]:
+        """Generate documentation for all (or a targeted subset of) files in the symbol table."""
         generated_files = []
 
         self.output_dir.mkdir(parents=True, exist_ok=True)
 
         for file_path, file_symbols in self.symbol_table.files.items():
+            if only_files is not None and file_path not in only_files:
+                continue
+
             output_path = self._get_output_path(file_symbols)
             content = self._generate_file_doc(file_symbols)
 
@@ -51,12 +54,20 @@ class MarkdownGenerator:
             endpoints_index = self._generate_endpoints_index()
             if endpoints_index:
                 generated_files.append(endpoints_index)
+            else:
+                stale_endpoints = self.output_dir / "endpoints.md"
+                if stale_endpoints.exists():
+                    stale_endpoints.unlink()
 
         if self.config.generate_moc:
             moc_files = self._generate_moc_pages()
             generated_files.extend(moc_files)
 
         return generated_files
+
+    def get_output_path(self, file_symbols: FileSymbols) -> Path:
+        """Public helper returning the output markdown path for a file."""
+        return self._get_output_path(file_symbols)
 
     def _get_output_path(self, file_symbols: FileSymbols) -> Path:
         """Get the output path for a file's documentation."""
@@ -77,7 +88,7 @@ class MarkdownGenerator:
         lines.append(f"# {file_symbols.file.relative_path.stem}\n")
 
         lines.append("> [!info] File Info")
-        lines.append(f"> - **Path:** `{file_symbols.file.relative_path}`")
+        lines.append(f"> - **Path:** `{file_symbols.file.relative_path.as_posix()}`")
         lines.append(f"> - **Language:** {file_symbols.file.language.value}")
         lines.append(f"> - **Category:** {file_symbols.file.category.value}")
         if file_symbols.package:
@@ -129,13 +140,15 @@ class MarkdownGenerator:
                 if tag:
                     tags.append(tag)
 
+        tags = list(dict.fromkeys(tags))
+
         # Collect class names as aliases so [[ClassName]] WikiLinks resolve
         aliases = [cls.name for cls in file_symbols.classes]
 
         lines = [
             "---",
             f"title: {file_symbols.file.relative_path.stem}",
-            f"path: {file_symbols.file.relative_path}",
+            f"path: {file_symbols.file.relative_path.as_posix()}",
             f"language: {file_symbols.file.language.value}",
             f"category: {file_symbols.file.category.value}",
             "tags:",
@@ -192,11 +205,15 @@ class MarkdownGenerator:
             lines.append("|------|------|-----------|-------------|")
             for field in cls.fields:
                 type_link = (
-                    self.linker.get_wikilink(field.type, file_symbols) if field.type else "-"
+                    self._escape_table_cell(self.linker.get_wikilink(field.type, file_symbols))
+                    if field.type
+                    else "-"
                 )
                 mods = " ".join(field.modifiers) if field.modifiers else "-"
                 anns = (
-                    ", ".join(self._format_annotation(a) for a in field.annotations)
+                    self._escape_table_cell(
+                        ", ".join(self._format_annotation(a) for a in field.annotations)
+                    )
                     if field.annotations
                     else "-"
                 )
@@ -241,9 +258,11 @@ class MarkdownGenerator:
             lines.append("|------|------|-------------|")
             for param in method.parameters:
                 type_link = (
-                    self.linker.get_wikilink(param.type, file_symbols) if param.type else "-"
+                    self._escape_table_cell(self.linker.get_wikilink(param.type, file_symbols))
+                    if param.type
+                    else "-"
                 )
-                desc = param.description or "-"
+                desc = self._escape_table_cell(param.description) if param.description else "-"
                 lines.append(f"| `{param.name}` | {type_link} | {desc} |")
             lines.append("")
 
@@ -287,9 +306,11 @@ class MarkdownGenerator:
             lines.append("|------|------|-------------|")
             for param in func.parameters:
                 type_link = (
-                    self.linker.get_wikilink(param.type, file_symbols) if param.type else "-"
+                    self._escape_table_cell(self.linker.get_wikilink(param.type, file_symbols))
+                    if param.type
+                    else "-"
                 )
-                desc = param.description or "-"
+                desc = self._escape_table_cell(param.description) if param.description else "-"
                 lines.append(f"| `{param.name}` | {type_link} | {desc} |")
             lines.append("")
 
@@ -343,7 +364,9 @@ class MarkdownGenerator:
             lines.append("|-----------|------|----------|-------------|")
             for param in path_params:
                 type_link = (
-                    self.linker.get_wikilink(param.type, file_symbols) if param.type else "-"
+                    self._escape_table_cell(self.linker.get_wikilink(param.type, file_symbols))
+                    if param.type
+                    else "-"
                 )
                 lines.append(f"| `{param.name}` | {type_link} | ✅ | - |")
             lines.append("")
@@ -354,7 +377,9 @@ class MarkdownGenerator:
             lines.append("|-----------|------|----------|-------------|")
             for param in query_params:
                 type_link = (
-                    self.linker.get_wikilink(param.type, file_symbols) if param.type else "-"
+                    self._escape_table_cell(self.linker.get_wikilink(param.type, file_symbols))
+                    if param.type
+                    else "-"
                 )
                 required = "✅" if "required=true" in (param.description or "") else "❌"
                 lines.append(f"| `{param.name}` | {type_link} | {required} | - |")
@@ -644,13 +669,15 @@ class MarkdownGenerator:
                 lines.append("## Files\n")
                 for fs in sorted(file_symbols_list, key=lambda f: f.file.relative_path.name):
                     stem = fs.file.relative_path.stem
-                    lines.append(f"- [[{stem}]] (`{fs.file.relative_path}`)")
+                    lines.append(f"- [[{stem}]] (`{fs.file.relative_path.as_posix()}`)")
                 lines.append("")
 
             # Determine output path
             if self.config.mirror_source_structure and file_symbols_list:
                 # Place MOC alongside the files in the mirrored structure
-                first_file = file_symbols_list[0]
+                first_file = sorted(
+                    file_symbols_list, key=lambda f: f.file.relative_path.as_posix()
+                )[0]
                 moc_dir = self.output_dir / first_file.file.relative_path.parent
             elif pkg:
                 # Use package path as directory
@@ -676,6 +703,10 @@ class MarkdownGenerator:
             return f"`@{ann.name}({args})`"
         return f"`@{ann.name}`"
 
+    def _escape_table_cell(self, text: str) -> str:
+        """Escape characters that would break Markdown table columns."""
+        return text.replace("|", r"\|").replace("\n", " ")
+
     def _get_import_link(self, module: str) -> str:
         """Get a link for an import statement."""
         class_name = module.split(".")[-1]
@@ -685,9 +716,8 @@ class MarkdownGenerator:
         if module in self.symbol_table.class_index:
             return f"[[{class_name}]] (`{module}`)"
 
-        for fqn in self.symbol_table.class_index:
-            if fqn.endswith(f".{class_name}"):
-                return f"[[{class_name}]] (`{module}`)"
+        if self.linker.has_dotted_class_name(class_name):
+            return f"[[{class_name}]] (`{module}`)"
 
         return f"`{module}`"
 

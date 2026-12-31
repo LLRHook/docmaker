@@ -197,7 +197,17 @@ def scan(source_dir: Path, config: Path | None) -> None:
 )
 def app(project: Path | None, dev: bool) -> None:
     """Launch the Docmaker desktop application with knowledge graph visualization."""
-    from docmaker.app.main import run_app
+    try:
+        from docmaker.app.main import run_app
+    except ImportError as exc:
+        top_module = exc.name.split(".")[0] if exc.name else ""
+        if top_module in ("pyloid", "PySide6"):
+            console.print(
+                "[bold red]Error:[/bold red] Desktop application dependencies are not installed.\n"
+                'Install them with: [cyan]pip install "docmaker\\[app]"[/cyan]'
+            )
+            sys.exit(1)
+        raise
 
     project_path = str(project.resolve()) if project else None
     sys.exit(run_app(dev_mode=dev, project_path=project_path))

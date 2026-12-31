@@ -71,6 +71,14 @@ class GraphBuilder:
         self.symbol_table = symbol_table
         self._node_ids: set[str] = set()
         self._package_nodes: set[str] = set()
+        self._edge_keys: set[tuple[str, str, str]] = set()
+
+    def _add_unique_edge(self, graph: CodeGraph, source: str, target: str, edge_type: str) -> None:
+        """Add an edge to the graph if the (source, target, type) triple is not yet present."""
+        key = (source, target, edge_type)
+        if key not in self._edge_keys:
+            self._edge_keys.add(key)
+            graph.add_edge(GraphEdge(source=source, target=target, type=edge_type))
 
     def build(self) -> CodeGraph:
         """Build the complete code graph from the symbol table."""
@@ -190,31 +198,35 @@ class GraphBuilder:
     def _add_file_edges(self, graph: CodeGraph, file_symbols: FileSymbols) -> None:
         """Add edges for relationships in a file."""
         file_id = f"file:{file_symbols.file.relative_path}"
+        import_map: dict[str, str] = {}
+        for imp in file_symbols.imports:
+            if "." in imp.module:
+                short_name = imp.module.rsplit(".", 1)[1]
+                if short_name not in import_map and f"class:{imp.module}" in self._node_ids:
+                    import_map[short_name] = f"class:{imp.module}"
 
         # File contains classes
         for cls in file_symbols.classes:
             fqn = f"{file_symbols.package}.{cls.name}" if file_symbols.package else cls.name
             class_id = f"class:{fqn}"
-            graph.add_edge(GraphEdge(source=file_id, target=class_id, type="contains"))
+            self._add_unique_edge(graph, file_id, class_id, "contains")
 
             # Package contains class
             if file_symbols.package:
                 pkg_id = f"pkg:{file_symbols.package}"
-                graph.add_edge(GraphEdge(source=pkg_id, target=class_id, type="contains"))
+                self._add_unique_edge(graph, pkg_id, class_id, "contains")
 
             # Class extends superclass
             if cls.superclass:
-                superclass_id = self._resolve_class_id(cls.superclass, file_symbols)
+                superclass_id = self._resolve_class_id(cls.superclass, file_symbols, import_map)
                 if superclass_id:
-                    graph.add_edge(GraphEdge(source=class_id, target=superclass_id, type="extends"))
+                    self._add_unique_edge(graph, class_id, superclass_id, "extends")
 
             # Class implements interfaces
             for interface in cls.interfaces:
-                interface_id = self._resolve_class_id(interface, file_symbols)
+                interface_id = self._resolve_class_id(interface, file_symbols, import_map)
                 if interface_id:
-                    graph.add_edge(
-                        GraphEdge(source=class_id, target=interface_id, type="implements")
-                    )
+                    self._add_unique_edge(graph, class_id, interface_id, "implements")
 
         # Add calls edges from constructor instantiations
         for cls in file_symbols.classes:
@@ -222,9 +234,9 @@ class GraphBuilder:
             class_id = f"class:{fqn}"
             for method in cls.methods:
                 for callee in method.calls:
-                    target_id = self._resolve_class_id(callee, file_symbols)
+                    target_id = self._resolve_class_id(callee, file_symbols, import_map)
                     if target_id:
-                        graph.add_edge(GraphEdge(source=class_id, target=target_id, type="calls"))
+                        self._add_unique_edge(graph, class_id, target_id, "calls")
 
         # Add import edges
         for imp in file_symbols.imports:
@@ -238,7 +250,7 @@ class GraphBuilder:
                             else cls.name
                         )
                         class_id = f"class:{fqn}"
-                        graph.add_edge(GraphEdge(source=class_id, target=target_id, type="imports"))
+                        self._add_unique_edge(graph, class_id, target_id, "imports")
 
         # Endpoint handled by class
         for endpoint in file_symbols.endpoints:
@@ -250,19 +262,29 @@ class GraphBuilder:
             )
             handler_id = f"class:{handler_fqn}"
             if handler_id in self._node_ids:
-                graph.add_edge(GraphEdge(source=handler_id, target=endpoint_id, type="contains"))
+                self._add_unique_edge(graph, handler_id, endpoint_id, "contains")
 
-    def _resolve_class_id(self, class_name: str, file_symbols: FileSymbols) -> str | None:
+    def _resolve_class_id(
+        self,
+        class_name: str,
+        file_symbols: FileSymbols,
+        import_map: dict[str, str] | None = None,
+    ) -> str | None:
         """Resolve a class name to its node ID using imports."""
         # Check if it's already a fully qualified name
         if f"class:{class_name}" in self._node_ids:
             return f"class:{class_name}"
 
         # Check imports for the class
-        for imp in file_symbols.imports:
-            if imp.module.endswith(f".{class_name}"):
-                if f"class:{imp.module}" in self._node_ids:
-                    return f"class:{imp.module}"
+        if import_map is not None:
+            resolved = import_map.get(class_name)
+            if resolved:
+                return resolved
+        else:
+            for imp in file_symbols.imports:
+                if imp.module.endswith(f".{class_name}"):
+                    if f"class:{imp.module}" in self._node_ids:
+                        return f"class:{imp.module}"
 
         # Check same package
         if file_symbols.package:

@@ -15,7 +15,11 @@ Generate Obsidian-compatible documentation from your codebase.
 ## Installation
 
 ```bash
+# CLI and core documentation pipeline
 pip install docmaker
+
+# Include the optional desktop knowledge graph application
+pip install "docmaker[app]"
 ```
 
 Or for development:
@@ -25,7 +29,8 @@ git clone <repo>
 cd docmaker
 pip install -e ".[dev]"
 
-# Build the frontend (required for desktop app)
+# For desktop app development, include the [app] extra and build the frontend:
+pip install -e ".[app,dev]"
 cd frontend
 npm install
 npm run build
@@ -47,7 +52,7 @@ npm run build
 
 ## Desktop Application
 
-Launch the interactive knowledge graph viewer:
+Install the optional desktop dependencies (`pip install "docmaker[app]"`), then launch the interactive knowledge graph viewer:
 
 ```bash
 docmaker app
