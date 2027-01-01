@@ -18,6 +18,7 @@ const STORAGE_KEY = "docmaker-settings";
 
 interface SettingsContextValue {
   settings: AppSettings;
+  startupProject: string | null;
   updateSettings: (newSettings: Partial<AppSettings>) => void;
   updateCategory: <K extends keyof AppSettings>(
     category: K,
@@ -68,6 +69,7 @@ interface SettingsProviderProps {
 
 export function SettingsProvider({ children }: SettingsProviderProps) {
   const [settings, setSettings] = useState<AppSettings>(loadFromLocalStorage);
+  const [startupProject, setStartupProject] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const saveTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -84,10 +86,15 @@ export function SettingsProvider({ children }: SettingsProviderProps) {
 
       try {
         const result = await ipc.DocmakerAPI.get_settings();
-        const parsed = JSON.parse(result) as Partial<AppSettings> & { error?: string };
+        const parsed = JSON.parse(result) as Partial<AppSettings> & {
+          error?: string;
+          startupProject?: string;
+        };
 
         if (!cancelled && !parsed.error) {
-          const merged = deepMerge(DEFAULT_SETTINGS, parsed);
+          const { startupProject: launchPath, ...preferences } = parsed;
+          setStartupProject(typeof launchPath === "string" ? launchPath : null);
+          const merged = deepMerge(DEFAULT_SETTINGS, preferences);
           setSettings(merged);
           saveToLocalStorage(merged);
           logger.info("Settings loaded from backend");
@@ -223,7 +230,7 @@ export function SettingsProvider({ children }: SettingsProviderProps) {
 
   return (
     <SettingsContext.Provider
-      value={{ settings, updateSettings, updateCategory, resetSettings, isLoading }}
+      value={{ settings, startupProject, updateSettings, updateCategory, resetSettings, isLoading }}
     >
       {children}
     </SettingsContext.Provider>

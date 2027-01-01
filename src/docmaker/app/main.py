@@ -135,7 +135,9 @@ def create_window(app: Pyloid, dev_mode: bool = False, project_path: str | None 
         project_path: Optional path to load on startup
     """
     global _app_window
-    api = DocmakerAPI()
+    # Pass the folder through the web channel after the UI has connected.
+    # QObject.emit is a Qt signal API and cannot send a browser event here.
+    api = DocmakerAPI(startup_project=project_path)
 
     window = app.create_window(
         title="Docmaker - Code Knowledge Graph",
@@ -176,11 +178,6 @@ def create_window(app: Pyloid, dev_mode: bool = False, project_path: str | None 
 
     # Store global reference for IPC access
     _app_window = window
-
-    # If a project path was provided, signal the frontend to load it
-    if project_path:
-        # We'll pass this via a custom event after the window loads
-        window.emit("load-project", {"path": project_path})
 
     return window
 

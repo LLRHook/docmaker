@@ -38,7 +38,9 @@ const NODE_TYPE_IDS = ["class", "interface", "endpoint", "package", "file"];
 
 export function App() {
   const { isAvailable, selectFolder, parseOnly, openFile, clearCaches } = usePyloid();
-  const { settings, updateCategory } = useSettings();
+  const { settings, updateCategory, startupProject, isLoading } = useSettings();
+  const projectRequest = useRef(0);
+  const startupHandled = useRef(false);
 
   const [projectVersion, setProjectVersion] = useState(0);
   const [projectPath, setProjectPath] = useState<string | null>(null);
@@ -81,6 +83,7 @@ export function App() {
   }, [pyloidAvailable]);
 
   const handleLoadProject = useCallback(async (path: string) => {
+    const request = ++projectRequest.current;
     logger.info("Loading project:", path);
     clearMetrics();
     markStart("app:projectLoad");
@@ -93,6 +96,7 @@ export function App() {
       setStatusMessage("Parsing source files...");
 
       const result = await parseOnly(path);
+      if (request !== projectRequest.current) return;
 
       if (result.error) {
         logger.error("Failed to load project:", result.error);
@@ -132,6 +136,7 @@ export function App() {
       const recentProjects = [newRecent, ...existing].slice(0, 10);
       updateCategory("general", { lastProjectPath: path, recentProjects });
     } catch (err) {
+      if (request !== projectRequest.current) return;
       logger.error("Exception loading project:", err);
       setStatus("error");
       setStatusMessage(err instanceof Error ? err.message : "Unknown error");
@@ -372,19 +377,25 @@ export function App() {
     };
   }, [handleLoadProject]);
 
-  // Auto-open last project on startup (wizard handled by initial state)
+  // Wait for the desktop settings response. An explicit launch path wins
+  // over the previous folder, and a manual open wins over late settings.
   useEffect(() => {
-    if (
-      settings.general.firstRunCompleted &&
-      settings.general.openLastProjectOnStartup &&
-      settings.general.lastProjectPath &&
-      !projectPath
-    ) {
-      handleLoadProject(settings.general.lastProjectPath);
+    if (isLoading || !pyloidAvailable || startupHandled.current || projectPath) return;
+    const { firstRunCompleted, openLastProjectOnStartup, lastProjectPath } = settings.general;
+    const path = startupProject || (firstRunCompleted && openLastProjectOnStartup && lastProjectPath);
+    if (!path) {
+      startupHandled.current = true;
+      return;
     }
-    // Only run once on mount
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+    // Finish mounting before a synchronous desktop parser can block the UI.
+    const frame = requestAnimationFrame(() => {
+      startupHandled.current = true;
+      if (!projectRequest.current) void handleLoadProject(path);
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [isLoading, pyloidAvailable, startupProject, projectPath, settings.general, handleLoadProject]);
+
+  const waitingForDesktop = isLoading && (pyloidAvailable || "qt" in window);
 
   // Keyboard shortcut: Ctrl+, to open settings
   useEffect(() => {
@@ -632,7 +643,7 @@ export function App() {
       )}
 
       {/* First-run onboarding wizard */}
-      {showOnboarding && (
+      {showOnboarding && !waitingForDesktop && !settings.general.firstRunCompleted && !startupProject && !projectPath && (
         <OnboardingWizard
           onComplete={(path, loadedGraph, loadedStats) => {
             setShowOnboarding(false);
