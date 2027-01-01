@@ -1,6 +1,7 @@
 import { useRef, useCallback, useEffect } from "react";
 import type { ElementDefinition } from "cytoscape";
 import type { LayoutResponse } from "../workers/layout.worker";
+import layoutUrl from "../workers/layout.worker.ts?worker&url";
 
 export function useLayoutWorker() {
   const workerRef = useRef<Worker | null>(null);
@@ -24,10 +25,7 @@ export function useLayoutWorker() {
       terminate();
 
       return new Promise((resolve, reject) => {
-        const worker = new Worker(
-          new URL("../workers/layout.worker.ts", import.meta.url),
-          { type: "module" },
-        );
+        const worker = new Worker(layoutUrl, { type: "module" });
         workerRef.current = worker;
 
         worker.onmessage = (e: MessageEvent<LayoutResponse>) => {

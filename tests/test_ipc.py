@@ -285,6 +285,58 @@ class TestScanProject:
 
 
 class TestParseOnly:
+    def test_refresh_reuses_identical_content_but_drops_edits_and_deletions(self, api, tmp_path):
+        from docmaker.parser.registry import get_parser_registry
+
+        root = tmp_path / "harbor"
+        root.mkdir()
+        a, b = root / "Dock.java", root / "Port.java"
+        a.write_text("package demo; public class Dock {}", encoding="utf-8")
+        b.write_text("package demo; public class Port {}", encoding="utf-8")
+        registry = get_parser_registry()
+        with (
+            mock.patch("docmaker.app.ipc.get_parser_registry", return_value=registry),
+            mock.patch.object(registry, "parse", wraps=registry.parse) as parse,
+        ):
+            original = json.loads(api.parse_only(str(root)))
+            assert original["stats"]["classesFound"] == 2
+            assert parse.call_count == 2
+            parse.reset_mock()
+            assert json.loads(api.parse_only(str(root))) == original
+            parse.assert_not_called()
+            # A same-length edit must invalidate the old class.
+            b.write_text("package demo; public class Ship {}", encoding="utf-8")
+            edited = json.loads(api.parse_only(str(root)))
+            assert edited["stats"]["classesFound"] == 2
+            assert set(api._symbol_table.class_index) == {"demo.Dock", "demo.Ship"}
+            assert [call.args[0].path for call in parse.call_args_list] == [b]
+            parse.reset_mock()
+            a.unlink()
+            assert json.loads(api.parse_only(str(root)))["stats"]["classesFound"] == 1
+            parse.assert_not_called()
+            assert set(api._symbol_table.class_index) == {"demo.Ship"}
+            # Compare the incremental preview to a new bridge without a prior table.
+            fresh = json.loads(type(api)().parse_only(str(root)))
+            assert json.loads(api.parse_only(str(root))) == fresh
+
+    def test_failed_preview_preserves_the_previous_project(self, api, tmp_path):
+        first = tmp_path / "first"
+        first.mkdir()
+        source = first / "Main.java"
+        source.write_text("class Main {}", encoding="utf-8")
+        assert json.loads(api.parse_only(str(first)))["success"]
+        loaded = json.loads(api.get_project_info())
+        original = json.loads(api.get_graph_data())
+        assert "error" in json.loads(api.parse_only(str(source)))
+        with mock.patch("docmaker.app.ipc.GraphBuilder.build", side_effect=ValueError("fixture")):
+            assert "error" in json.loads(api.parse_only(str(tmp_path)))
+        assert json.loads(api.get_graph_data()) == original
+        assert json.loads(api.get_project_info()) == loaded
+        other = tmp_path / "other"
+        other.mkdir()
+        api.scan_project(str(other))
+        assert not json.loads(api.get_project_info())["hasSymbolTable"]
+
     def test_nonexistent_path_returns_error(self, api):
         result = json.loads(api.parse_only("/nonexistent/path/xyz"))
         assert "error" in result
@@ -622,6 +674,17 @@ class TestOpenFile:
 
 
 class TestSettingsOperations:
+    def test_launch_path_is_transient_until_first_load(self, api, tmp_path):
+        prefs = {"general": {"firstRunCompleted": False}}
+        project = tmp_path / "folder with spaces"
+        project.mkdir()
+        bridge = type(api)(startup_project=str(project))
+        with mock.patch("docmaker.app.ipc.load_settings", return_value=prefs):
+            assert json.loads(bridge.get_settings())["startupProject"] == str(project)
+            assert "startupProject" not in prefs
+            assert json.loads(bridge.parse_only(str(project)))["success"]
+            assert json.loads(bridge.get_settings()) == prefs
+
     @mock.patch("docmaker.app.ipc.load_settings")
     def test_get_settings(self, mock_load, api):
         mock_load.return_value = {"editor": {"preferredEditor": "vscode"}}

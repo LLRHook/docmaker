@@ -1,11 +1,17 @@
 """Markdown generator for Obsidian documentation."""
 
+import hashlib
+import json
 import logging
+import os
+import re
 from datetime import datetime
 from pathlib import Path
+from urllib.parse import quote
 
 from docmaker.config import OutputConfig
 from docmaker.generator.linker import ImportLinker
+from docmaker.generator.pages import PageNames, package_component, package_pages
 from docmaker.models import (
     Annotation,
     ClassDef,
@@ -18,22 +24,81 @@ from docmaker.models import (
 logger = logging.getLogger(__name__)
 
 
+def _yaml_name(value: str) -> str:
+    """Keep ordinary names plain and quote punctuation as a YAML string."""
+    if (
+        re.fullmatch(r"[a-zA-Z_][\w./ -]*", value)
+        and value == value.strip()
+        and value.lower()
+        not in {
+            "null",
+            "true",
+            "false",
+            "yes",
+            "no",
+            "on",
+            "off",
+        }
+    ):
+        return value
+    return json.dumps(value, ensure_ascii=False)
+
+
+def _fenced_source(language: str, source: str) -> str:
+    """Preserve literal backticks even in examples of Markdown itself."""
+    longest = (
+        max((len(run) for run in re.findall(r"`{3,}", source)), default=2) if "```" in source else 2
+    )
+    fence = "`" * (longest + 1)
+    return f"{fence}{language}\n{source}\n{fence}"
+
+
 class MarkdownGenerator:
     """Generates Obsidian-compatible markdown documentation."""
 
-    def __init__(self, config: OutputConfig, symbol_table: SymbolTable):
+    def __init__(
+        self,
+        config: OutputConfig,
+        symbol_table: SymbolTable,
+        *,
+        previous_overviews: dict[str, str] | None = None,
+    ):
         self.config = config
         self.symbol_table = symbol_table
         self.linker = ImportLinker(symbol_table)
+        self.names = PageNames(
+            (symbols.file.relative_path for symbols in symbol_table.files.values()), config
+        )
         self.output_dir = config.output_dir
+        self.previous_overviews = previous_overviews or {}
+        self.overview_hashes: dict[str, str] = {}
+        self._reused: set[Path] = set()
 
-    def generate_all(self) -> list[Path]:
-        """Generate documentation for all files in the symbol table."""
+    def _write_overview(self, path: Path, lines: list[str]) -> None:
+        """Keep generation dates of unchanged indexes and package pages."""
+        name = path.relative_to(self.output_dir).as_posix()
+        stable = "\n".join(
+            line for line in lines if not line.startswith(("generated: ", "*Generated: "))
+        )
+        digest = hashlib.sha256(stable.encode("utf-8")).hexdigest()
+        self.overview_hashes[name] = digest
+        if self.previous_overviews.get(name) == digest and path.is_file():
+            self._reused.add(path)
+            return
+        path.write_text("\n".join(lines), encoding="utf-8")
+
+    def generate_all(self, only_files: set[Path] | None = None) -> list[Path]:
+        """Generate documentation for all (or a targeted subset of) files in the symbol table."""
         generated_files = []
+        self.overview_hashes.clear()
+        self._reused.clear()
 
         self.output_dir.mkdir(parents=True, exist_ok=True)
 
         for file_path, file_symbols in self.symbol_table.files.items():
+            if only_files is not None and file_path not in only_files:
+                continue
+
             output_path = self._get_output_path(file_symbols)
             content = self._generate_file_doc(file_symbols)
 
@@ -56,17 +121,15 @@ class MarkdownGenerator:
             moc_files = self._generate_moc_pages()
             generated_files.extend(moc_files)
 
-        return generated_files
+        return [path for path in generated_files if path not in self._reused]
+
+    def get_output_path(self, file_symbols: FileSymbols) -> Path:
+        """Public helper returning the output markdown path for a file."""
+        return self._get_output_path(file_symbols)
 
     def _get_output_path(self, file_symbols: FileSymbols) -> Path:
         """Get the output path for a file's documentation."""
-        relative = file_symbols.file.relative_path
-        md_name = relative.stem + ".md"
-
-        if self.config.mirror_source_structure:
-            return self.output_dir / relative.parent / md_name
-        else:
-            return self.output_dir / md_name
+        return self.output_dir / self.names.page(file_symbols.file.relative_path)
 
     def _generate_file_doc(self, file_symbols: FileSymbols) -> str:
         """Generate documentation for a single file."""
@@ -77,7 +140,7 @@ class MarkdownGenerator:
         lines.append(f"# {file_symbols.file.relative_path.stem}\n")
 
         lines.append("> [!info] File Info")
-        lines.append(f"> - **Path:** `{file_symbols.file.relative_path}`")
+        lines.append(f"> - **Path:** `{file_symbols.file.relative_path.as_posix()}`")
         lines.append(f"> - **Language:** {file_symbols.file.language.value}")
         lines.append(f"> - **Category:** {file_symbols.file.category.value}")
         if file_symbols.package:
@@ -129,13 +192,15 @@ class MarkdownGenerator:
                 if tag:
                     tags.append(tag)
 
+        tags = list(dict.fromkeys(tags))
+
         # Collect class names as aliases so [[ClassName]] WikiLinks resolve
         aliases = [cls.name for cls in file_symbols.classes]
 
         lines = [
             "---",
-            f"title: {file_symbols.file.relative_path.stem}",
-            f"path: {file_symbols.file.relative_path}",
+            f"title: {_yaml_name(file_symbols.file.relative_path.stem)}",
+            f"path: {_yaml_name(file_symbols.file.relative_path.as_posix())}",
             f"language: {file_symbols.file.language.value}",
             f"category: {file_symbols.file.category.value}",
             "tags:",
@@ -145,9 +210,9 @@ class MarkdownGenerator:
         if aliases:
             lines.append("aliases:")
             for alias in aliases:
-                lines.append(f"  - {alias}")
+                lines.append(f"  - {_yaml_name(alias)}")
         if file_symbols.package:
-            lines.append(f"package: {file_symbols.package}")
+            lines.append(f"package: {_yaml_name(file_symbols.package)}")
         lines.append(f"generated: {datetime.now().isoformat()}")
         lines.append("---\n")
         return "\n".join(lines)
@@ -192,11 +257,15 @@ class MarkdownGenerator:
             lines.append("|------|------|-----------|-------------|")
             for field in cls.fields:
                 type_link = (
-                    self.linker.get_wikilink(field.type, file_symbols) if field.type else "-"
+                    self._escape_table_cell(self.linker.get_wikilink(field.type, file_symbols))
+                    if field.type
+                    else "-"
                 )
                 mods = " ".join(field.modifiers) if field.modifiers else "-"
                 anns = (
-                    ", ".join(self._format_annotation(a) for a in field.annotations)
+                    self._escape_table_cell(
+                        ", ".join(self._format_annotation(a) for a in field.annotations)
+                    )
                     if field.annotations
                     else "-"
                 )
@@ -241,9 +310,11 @@ class MarkdownGenerator:
             lines.append("|------|------|-------------|")
             for param in method.parameters:
                 type_link = (
-                    self.linker.get_wikilink(param.type, file_symbols) if param.type else "-"
+                    self._escape_table_cell(self.linker.get_wikilink(param.type, file_symbols))
+                    if param.type
+                    else "-"
                 )
-                desc = param.description or "-"
+                desc = self._escape_table_cell(param.description) if param.description else "-"
                 lines.append(f"| `{param.name}` | {type_link} | {desc} |")
             lines.append("")
 
@@ -252,9 +323,7 @@ class MarkdownGenerator:
             lang = file_symbols.file.language.value
             lines.append("<details>")
             lines.append("<summary>Source Code</summary>\n")
-            lines.append(f"```{lang}")
-            lines.append(snippet)
-            lines.append("```")
+            lines.append(_fenced_source(lang, snippet))
             lines.append("</details>\n")
 
         lines.append(f"📍 *Line {method.line_number}*\n")
@@ -287,9 +356,11 @@ class MarkdownGenerator:
             lines.append("|------|------|-------------|")
             for param in func.parameters:
                 type_link = (
-                    self.linker.get_wikilink(param.type, file_symbols) if param.type else "-"
+                    self._escape_table_cell(self.linker.get_wikilink(param.type, file_symbols))
+                    if param.type
+                    else "-"
                 )
-                desc = param.description or "-"
+                desc = self._escape_table_cell(param.description) if param.description else "-"
                 lines.append(f"| `{param.name}` | {type_link} | {desc} |")
             lines.append("")
 
@@ -298,9 +369,7 @@ class MarkdownGenerator:
             lang = file_symbols.file.language.value
             lines.append("<details>")
             lines.append("<summary>Source Code</summary>\n")
-            lines.append(f"```{lang}")
-            lines.append(snippet)
-            lines.append("```")
+            lines.append(_fenced_source(lang, snippet))
             lines.append("</details>\n")
 
         return "\n".join(lines)
@@ -343,7 +412,9 @@ class MarkdownGenerator:
             lines.append("|-----------|------|----------|-------------|")
             for param in path_params:
                 type_link = (
-                    self.linker.get_wikilink(param.type, file_symbols) if param.type else "-"
+                    self._escape_table_cell(self.linker.get_wikilink(param.type, file_symbols))
+                    if param.type
+                    else "-"
                 )
                 lines.append(f"| `{param.name}` | {type_link} | ✅ | - |")
             lines.append("")
@@ -354,7 +425,9 @@ class MarkdownGenerator:
             lines.append("|-----------|------|----------|-------------|")
             for param in query_params:
                 type_link = (
-                    self.linker.get_wikilink(param.type, file_symbols) if param.type else "-"
+                    self._escape_table_cell(self.linker.get_wikilink(param.type, file_symbols))
+                    if param.type
+                    else "-"
                 )
                 required = "✅" if "required=true" in (param.description or "") else "❌"
                 lines.append(f"| `{param.name}` | {type_link} | {required} | - |")
@@ -387,9 +460,7 @@ class MarkdownGenerator:
             lang = file_symbols.file.language.value
             lines.append("<details>")
             lines.append("<summary>Handler Source Code</summary>\n")
-            lines.append(f"```{lang}")
-            lines.append(snippet)
-            lines.append("```")
+            lines.append(_fenced_source(lang, snippet))
             lines.append("</details>\n")
 
         lines.append(f"📍 *{endpoint.file_path.name}:{endpoint.line_number}*\n")
@@ -467,8 +538,7 @@ class MarkdownGenerator:
             lines.append("")
 
         index_path = self.output_dir / "index.md"
-        with open(index_path, "w", encoding="utf-8") as f:
-            f.write("\n".join(lines))
+        self._write_overview(index_path, lines)
 
         return index_path
 
@@ -506,15 +576,25 @@ class MarkdownGenerator:
             lines.append("")
 
         index_path = self.output_dir / "endpoints.md"
-        with open(index_path, "w", encoding="utf-8") as f:
-            f.write("\n".join(lines))
+        self._write_overview(index_path, lines)
 
         return index_path
+
+    def _file_link(self, symbols: FileSymbols, moc_dir: Path) -> str:
+        """Use a relative Markdown link when a stem contains WikiLink delimiters."""
+        stem = symbols.file.relative_path.stem
+        if not self.names.needs_path(symbols.file.relative_path) and not any(
+            char in stem for char in "#[]|^"
+        ):
+            return f"[[{stem}]]"
+        target = Path(os.path.relpath(self._get_output_path(symbols), moc_dir)).as_posix()
+        label = stem.replace("[", r"\[").replace("]", r"\]")
+        return f"[{label}]({quote(target)})"
 
     def _generate_moc_pages(self) -> list[Path]:
         """Generate Map of Content (MOC) index pages per package directory.
 
-        Creates a _MOC.md file in each package directory listing all classes,
+        Creates a MOC page in each package directory listing all classes,
         files, and sub-packages in that package. This enables Obsidian's graph
         view to show package-level navigation.
         """
@@ -552,21 +632,29 @@ class MarkdownGenerator:
                 package_children[parent] = set()
             package_children[parent].add(pkg)
 
+        names = package_pages(pkg for pkg, files in packages.items() if pkg or files)
         for pkg, file_symbols_list in sorted(packages.items()):
             if not pkg and not file_symbols_list:
                 continue
 
             pkg_name = pkg.split(".")[-1] if pkg else "root"
             moc_title = f"MOC - {pkg_name}" if pkg else "MOC - Root"
+            if self.config.mirror_source_structure and file_symbols_list:
+                first = min(file_symbols_list, key=lambda fs: fs.file.relative_path.as_posix())
+                moc_dir = self.output_dir / first.file.relative_path.parent
+            else:
+                moc_dir = self.output_dir.joinpath(
+                    *(package_component(part) for part in pkg.split(".") if pkg)
+                )
 
             lines = []
             lines.append("---")
-            lines.append(f"title: {moc_title}")
+            lines.append(f"title: {_yaml_name(moc_title)}")
             lines.append("tags:")
             lines.append("  - MOC")
             lines.append("  - package")
             if pkg:
-                lines.append(f"package: {pkg}")
+                lines.append(f"package: {_yaml_name(pkg)}")
             lines.append(f"generated: {datetime.now().isoformat()}")
             lines.append("---\n")
 
@@ -579,16 +667,15 @@ class MarkdownGenerator:
             if pkg:
                 parts = pkg.rsplit(".", 1)
                 parent_pkg = parts[0] if len(parts) > 1 else ""
-                parent_name = parent_pkg.split(".")[-1] if parent_pkg else "Root"
-                lines.append(f"**Parent:** [[MOC - {parent_name}]]\n")
+                if parent_pkg in names:
+                    lines.append(f"**Parent:** [[{names[parent_pkg]}]]\n")
 
             # Sub-packages
             children = sorted(package_children.get(pkg, set()))
             if children:
                 lines.append("## Sub-packages\n")
                 for child in children:
-                    child_name = child.split(".")[-1]
-                    lines.append(f"- [[MOC - {child_name}]] (`{child}`)")
+                    lines.append(f"- [[{names[child]}]] (`{child}`)")
                 lines.append("")
 
             # Classes in this package
@@ -622,8 +709,7 @@ class MarkdownGenerator:
             if functions_in_pkg:
                 lines.append("## Functions\n")
                 for func, fs in sorted(functions_in_pkg, key=lambda x: x[0].name):
-                    file_stem = fs.file.relative_path.stem
-                    lines.append(f"- `{func.name}()` in [[{file_stem}]]")
+                    lines.append(f"- `{func.name}()` in {self._file_link(fs, moc_dir)}")
                 lines.append("")
 
             # Endpoints in this package
@@ -643,26 +729,14 @@ class MarkdownGenerator:
             if file_symbols_list:
                 lines.append("## Files\n")
                 for fs in sorted(file_symbols_list, key=lambda f: f.file.relative_path.name):
-                    stem = fs.file.relative_path.stem
-                    lines.append(f"- [[{stem}]] (`{fs.file.relative_path}`)")
+                    link = self._file_link(fs, moc_dir)
+                    lines.append(f"- {link} (`{fs.file.relative_path.as_posix()}`)")
                 lines.append("")
 
-            # Determine output path
-            if self.config.mirror_source_structure and file_symbols_list:
-                # Place MOC alongside the files in the mirrored structure
-                first_file = file_symbols_list[0]
-                moc_dir = self.output_dir / first_file.file.relative_path.parent
-            elif pkg:
-                # Use package path as directory
-                moc_dir = self.output_dir / pkg.replace(".", "/")
-            else:
-                moc_dir = self.output_dir
-
             moc_dir.mkdir(parents=True, exist_ok=True)
-            moc_path = moc_dir / f"MOC - {pkg_name}.md"
+            moc_path = moc_dir / f"{names[pkg]}.md"
 
-            with open(moc_path, "w", encoding="utf-8") as f:
-                f.write("\n".join(lines))
+            self._write_overview(moc_path, lines)
 
             generated.append(moc_path)
             logger.debug(f"Generated MOC: {moc_path}")
@@ -676,6 +750,10 @@ class MarkdownGenerator:
             return f"`@{ann.name}({args})`"
         return f"`@{ann.name}`"
 
+    def _escape_table_cell(self, text: str) -> str:
+        """Escape characters that would break Markdown table columns."""
+        return text.replace("|", r"\|").replace("\n", " ")
+
     def _get_import_link(self, module: str) -> str:
         """Get a link for an import statement."""
         class_name = module.split(".")[-1]
@@ -685,9 +763,8 @@ class MarkdownGenerator:
         if module in self.symbol_table.class_index:
             return f"[[{class_name}]] (`{module}`)"
 
-        for fqn in self.symbol_table.class_index:
-            if fqn.endswith(f".{class_name}"):
-                return f"[[{class_name}]] (`{module}`)"
+        if self.linker.has_dotted_class_name(class_name):
+            return f"[[{class_name}]] (`{module}`)"
 
         return f"`{module}`"
 
@@ -704,7 +781,8 @@ class MarkdownGenerator:
 
     def _truncate_source(self, source: str) -> str:
         """Truncate source code to max lines."""
-        lines = source.split("\n")
-        if len(lines) <= self.config.max_snippet_lines:
+        limit = self.config.max_snippet_lines
+        lines = source.split("\n", limit)
+        if len(lines) <= limit:
             return source
-        return "\n".join(lines[: self.config.max_snippet_lines]) + "\n// ... truncated"
+        return "\n".join(lines[:limit]) + "\n// ... truncated"

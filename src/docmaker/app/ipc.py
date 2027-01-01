@@ -4,6 +4,7 @@ import json
 import logging
 import subprocess
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 import httpx
@@ -30,8 +31,9 @@ logger = logging.getLogger(__name__)
 class DocmakerAPI(PyloidIPC):
     """API exposed to the frontend via IPC bridges."""
 
-    def __init__(self):
+    def __init__(self, startup_project: str | None = None):
         super().__init__()
+        self._startup_project = startup_project
         self._current_project: Path | None = None
         self._symbol_table: SymbolTable | None = None
         self._config: DocmakerConfig | None = None
@@ -82,13 +84,15 @@ class DocmakerAPI(PyloidIPC):
                 logger.error("Path is not a directory: %s", path)
                 return json.dumps({"error": f"Path is not a directory: {path}"})
 
+            config = DocmakerConfig.load(project_path / "docmaker.yaml")
+            config.source_dir = project_path
+            files = FileCrawler(config).crawl()
+            if project_path != self._current_project:
+                self._symbol_table = None
             self._current_project = project_path
-            self._config = DocmakerConfig.load(project_path / "docmaker.yaml")
-            self._config.source_dir = project_path
+            self._config = config
+            self._files = files
             self._apply_user_llm_settings()
-
-            crawler = FileCrawler(self._config)
-            self._files = crawler.crawl()
 
             # Build statistics
             by_language: dict[str, int] = {}
@@ -229,36 +233,53 @@ class DocmakerAPI(PyloidIPC):
                 logger.error("Path does not exist: %s", path)
                 return json.dumps({"error": f"Path does not exist: {path}"})
 
-            self._current_project = project_path
-            self._config = DocmakerConfig.load(project_path / "docmaker.yaml")
-            self._config.source_dir = project_path
-            self._apply_user_llm_settings()
+            if not project_path.is_dir():
+                return json.dumps({"error": f"Not a directory: {path}"})
 
-            # Crawl files
-            crawler = FileCrawler(self._config)
-            self._files = crawler.crawl()
+            # Keep the previous graph usable if scanning or building this one fails.
+            config = DocmakerConfig.load(project_path / "docmaker.yaml")
+            config.source_dir = project_path
+            files = FileCrawler(config).crawl()
+            previous = self._symbol_table if project_path == self._current_project else None
 
             # Filter to parseable files
             relevant_files = [
-                f for f in self._files if f.category not in (FileCategory.IGNORE, FileCategory.TEST)
+                f for f in files if f.category not in (FileCategory.IGNORE, FileCategory.TEST)
             ]
 
             # Parse files
             logger.debug("Parsing %d relevant files", len(relevant_files))
             parser_registry = get_parser_registry()
-            self._symbol_table = SymbolTable()
+            table = SymbolTable()
 
             for file in relevant_files:
-                if parser_registry.can_parse(file):
-                    logger.debug("Parsing file: %s", file.relative_path)
+                if not parser_registry.can_parse(file):
+                    continue
+                # The crawler computes a fresh content digest. Reuse symbols only
+                # for this project and rebuild all indexes so deletions disappear.
+                prior = previous.files.get(file.path) if previous else None
+                if (
+                    prior is not None
+                    and file.hash
+                    and prior.file.hash == file.hash
+                    and prior.file.relative_path == file.relative_path
+                    and prior.file.language == file.language
+                    and prior.file.category == file.category
+                ):
+                    symbols = replace(prior, file=file)
+                else:
                     symbols = parser_registry.parse(file)
-                    if symbols:
-                        self._symbol_table.add_file_symbols(symbols)
+                if symbols:
+                    table.add_file_symbols(symbols)
 
             # Build graph
             logger.debug("Building graph from symbol table")
-            builder = GraphBuilder(self._symbol_table)
-            graph = builder.build()
+            graph = GraphBuilder(table).build().to_dict()
+            self._current_project = project_path
+            self._config = config
+            self._files = files
+            self._symbol_table = table
+            self._apply_user_llm_settings()
 
             logger.info(
                 "Parse complete: %d files scanned, %d parsed, %d classes, %d endpoints",
@@ -277,7 +298,7 @@ class DocmakerAPI(PyloidIPC):
                         "classesFound": len(self._symbol_table.class_index),
                         "endpointsFound": len(self._symbol_table.endpoint_index),
                     },
-                    "graph": graph.to_dict(),
+                    "graph": graph,
                 }
             )
 
@@ -530,6 +551,9 @@ class DocmakerAPI(PyloidIPC):
         """
         try:
             settings = load_settings()
+            if self._startup_project and self._current_project is None:
+                # One-time launch metadata for this window, never a preference.
+                settings = {**settings, "startupProject": self._startup_project}
             return json.dumps(settings)
         except Exception as e:
             logger.exception("Error loading settings")

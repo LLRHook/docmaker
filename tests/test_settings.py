@@ -1,6 +1,7 @@
 """Tests for the desktop app settings management."""
 
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -25,8 +26,10 @@ def test_get_settings_dir_returns_platform_appropriate_path():
     assert "docmaker" in str(settings_dir)
 
     if sys.platform == "win32":
-        # Windows: should be in APPDATA
-        assert "AppData" in str(settings_dir) or "Roaming" in str(settings_dir)
+        # APPDATA can be redirected to a custom folder.
+        roaming = os.environ.get("APPDATA")
+        expected = Path(roaming) if roaming else Path.home() / "AppData" / "Roaming"
+        assert settings_dir == expected / "docmaker"
     elif sys.platform == "darwin":
         # macOS: should be in Library/Application Support
         assert "Library" in str(settings_dir)

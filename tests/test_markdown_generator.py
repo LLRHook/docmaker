@@ -3,6 +3,7 @@
 from pathlib import Path
 
 import pytest
+import yaml
 
 from docmaker.config import OutputConfig
 from docmaker.generator.markdown import MarkdownGenerator
@@ -137,6 +138,47 @@ def symbol_table():
 
 class TestFrontmatter:
     """Test YAML frontmatter generation for Obsidian compatibility."""
+
+    @pytest.mark.parametrize(
+        "stem", ["on", "null", "123", "feature: draft", "feature #1", "[draft]", "a\nb"]
+    )
+    def test_source_metadata_round_trips_as_yaml_strings(self, output_config, stem):
+        fs = FileSymbols(
+            file=_make_source_file(f"src/{stem}.py", language=Language.PYTHON),
+            package=stem,
+            classes=[
+                ClassDef(
+                    name="on",
+                    file_path=Path("/project/src/module.py"),
+                    line_number=1,
+                    end_line=2,
+                )
+            ],
+        )
+        gen = MarkdownGenerator(output_config, _make_symbol_table(fs))
+
+        content = gen._generate_frontmatter(fs)
+        metadata = yaml.safe_load(content.split("---\n", 2)[1])
+
+        assert metadata["title"] == stem
+        assert metadata["path"] == f"src/{stem}.py"
+        assert metadata["package"] == stem
+        assert metadata["aliases"] == ["on"]
+        assert metadata["tags"] == ["python", "backend"]
+
+    @pytest.mark.parametrize("package", ["on", "feature: draft", "feature #1", "a\nb"])
+    def test_package_map_metadata_round_trips(self, output_config, package):
+        fs = FileSymbols(file=_make_source_file("src/App.py"), package=package)
+        gen = MarkdownGenerator(output_config, _make_symbol_table(fs))
+
+        generated = gen._generate_moc_pages()
+
+        assert len(generated) == 1
+        content = generated[0].read_text(encoding="utf-8")
+        metadata = yaml.safe_load(content.split("---\n", 2)[1])
+        assert metadata["title"] == f"MOC - {package}"
+        assert metadata["package"] == package
+        assert metadata["tags"] == ["MOC", "package"]
 
     def test_tags_use_yaml_list_format(self, output_config):
         """Obsidian requires tags as a YAML list, not inline array."""
@@ -329,7 +371,7 @@ class TestMOCGeneration:
         service_moc = None
         for moc in moc_files:
             if "service" in moc.name:
-                service_moc = moc.read_text()
+                service_moc = moc.read_text(encoding="utf-8")
                 break
 
         assert service_moc is not None
@@ -357,7 +399,7 @@ class TestMOCGeneration:
         assert moc_files
 
         for moc_path in moc_files:
-            content = moc_path.read_text()
+            content = moc_path.read_text(encoding="utf-8")
             assert "  - MOC" in content
             assert "  - package" in content
 
@@ -396,7 +438,7 @@ class TestMOCGeneration:
         example_moc = None
         for moc in moc_files:
             if "MOC - example" in moc.name:
-                example_moc = moc.read_text()
+                example_moc = moc.read_text(encoding="utf-8")
                 break
 
         assert example_moc is not None
@@ -426,7 +468,7 @@ class TestMOCGeneration:
         service_moc = None
         for moc in moc_files:
             if "service" in moc.name:
-                service_moc = moc.read_text()
+                service_moc = moc.read_text(encoding="utf-8")
                 break
 
         assert service_moc is not None
@@ -481,7 +523,7 @@ class TestMOCGeneration:
         controller_moc = None
         for moc in moc_files:
             if "controller" in moc.name:
-                controller_moc = moc.read_text()
+                controller_moc = moc.read_text(encoding="utf-8")
                 break
 
         assert controller_moc is not None
@@ -582,7 +624,7 @@ class TestWikiLinks:
         gen = MarkdownGenerator(output_config, st)
         gen.generate_all()
 
-        index = (output_dir / "index.md").read_text()
+        index = (output_dir / "index.md").read_text(encoding="utf-8")
         assert "[[UserService]]" in index
 
 
@@ -614,7 +656,7 @@ class TestVaultStructure:
 
         md_files = [f for f in generated if "MOC" not in f.name and f.name != "index.md"]
         assert len(md_files) == 1
-        assert "src/main/java/com/example" in str(md_files[0])
+        assert "src/main/java/com/example" in md_files[0].as_posix()
 
     def test_flat_structure_when_mirror_disabled(self, output_dir):
         """Without mirroring, files should be flat in output directory."""
@@ -804,7 +846,7 @@ def test_file_doc_contains_frontmatter(output_dir, symbol_table):
     gen = MarkdownGenerator(config, symbol_table)
     gen.generate_all()
 
-    doc = (output_dir / "src" / "main" / "UserController.md").read_text()
+    doc = (output_dir / "src" / "main" / "UserController.md").read_text(encoding="utf-8")
     assert doc.startswith("---")
     assert "title: UserController" in doc
     assert "language: java" in doc
@@ -817,7 +859,7 @@ def test_file_doc_contains_class(output_dir, symbol_table):
     gen = MarkdownGenerator(config, symbol_table)
     gen.generate_all()
 
-    doc = (output_dir / "src" / "main" / "UserController.md").read_text()
+    doc = (output_dir / "src" / "main" / "UserController.md").read_text(encoding="utf-8")
     assert "## Class: `UserController`" in doc
     assert "Handles user operations." in doc
     assert "`@RestController`" in doc
@@ -829,7 +871,7 @@ def test_file_doc_contains_method(output_dir, symbol_table):
     gen = MarkdownGenerator(config, symbol_table)
     gen.generate_all()
 
-    doc = (output_dir / "src" / "main" / "UserController.md").read_text()
+    doc = (output_dir / "src" / "main" / "UserController.md").read_text(encoding="utf-8")
     assert "#### `getUser()`" in doc
     assert "Get a user by ID." in doc
 
@@ -840,7 +882,7 @@ def test_file_doc_contains_fields(output_dir, symbol_table):
     gen = MarkdownGenerator(config, symbol_table)
     gen.generate_all()
 
-    doc = (output_dir / "src" / "main" / "UserController.md").read_text()
+    doc = (output_dir / "src" / "main" / "UserController.md").read_text(encoding="utf-8")
     assert "`userService`" in doc
 
 
@@ -850,7 +892,7 @@ def test_file_doc_contains_imports(output_dir, symbol_table):
     gen = MarkdownGenerator(config, symbol_table)
     gen.generate_all()
 
-    doc = (output_dir / "src" / "main" / "UserController.md").read_text()
+    doc = (output_dir / "src" / "main" / "UserController.md").read_text(encoding="utf-8")
     assert "## Imports" in doc
 
 
@@ -860,7 +902,7 @@ def test_file_doc_contains_endpoints(output_dir, symbol_table):
     gen = MarkdownGenerator(config, symbol_table)
     gen.generate_all()
 
-    doc = (output_dir / "src" / "main" / "UserController.md").read_text()
+    doc = (output_dir / "src" / "main" / "UserController.md").read_text(encoding="utf-8")
     assert "## REST Endpoints" in doc
     assert "`/api/users/{id}`" in doc
 
@@ -871,7 +913,7 @@ def test_file_doc_contains_function(output_dir, symbol_table):
     gen = MarkdownGenerator(config, symbol_table)
     gen.generate_all()
 
-    doc = (output_dir / "src" / "main" / "UserController.md").read_text()
+    doc = (output_dir / "src" / "main" / "UserController.md").read_text(encoding="utf-8")
     assert "## Function: `utilMethod()`" in doc
 
 
@@ -881,7 +923,7 @@ def test_file_doc_source_snippets_enabled(output_dir, symbol_table):
     gen = MarkdownGenerator(config, symbol_table)
     gen.generate_all()
 
-    doc = (output_dir / "src" / "main" / "UserController.md").read_text()
+    doc = (output_dir / "src" / "main" / "UserController.md").read_text(encoding="utf-8")
     assert "<details>" in doc
     assert "Source Code" in doc
 
@@ -892,7 +934,7 @@ def test_file_doc_source_snippets_disabled(output_dir, symbol_table):
     gen = MarkdownGenerator(config, symbol_table)
     gen.generate_all()
 
-    doc = (output_dir / "src" / "main" / "UserController.md").read_text()
+    doc = (output_dir / "src" / "main" / "UserController.md").read_text(encoding="utf-8")
     assert "<details>" not in doc
 
 
@@ -986,7 +1028,7 @@ def test_index_categorizes_classes(output_dir, symbol_table):
     gen = MarkdownGenerator(config, symbol_table)
     gen.generate_all()
 
-    index = (output_dir / "index.md").read_text()
+    index = (output_dir / "index.md").read_text(encoding="utf-8")
     assert "## Controllers" in index
     assert "[[UserController]]" in index
 
@@ -997,7 +1039,26 @@ def test_frontmatter_tags(output_dir, symbol_table):
     gen = MarkdownGenerator(config, symbol_table)
     gen.generate_all()
 
-    doc = (output_dir / "src" / "main" / "UserController.md").read_text()
+    doc = (output_dir / "src" / "main" / "UserController.md").read_text(encoding="utf-8")
     assert "controller" in doc
     assert "java" in doc
     assert "backend" in doc
+
+
+@pytest.mark.parametrize("kind", ["method", "function", "endpoint"])
+def test_source_snippets_cannot_close_their_markdown_fence(output_dir, symbol_table, kind):
+    gen = MarkdownGenerator(OutputConfig(output_dir=output_dir), symbol_table)
+    fs = next(iter(symbol_table.files.values()))
+    source = 'String example = """\n```\n# Keep this inside the code block\n````\n""";'
+    if kind == "method":
+        cls = fs.classes[0]
+        cls.methods[0].source_code = source
+        content = gen._generate_method_doc(cls.methods[0], cls, fs)
+    elif kind == "function":
+        fs.functions[0].source_code = source
+        content = gen._generate_function_doc(fs.functions[0], fs)
+    else:
+        fs.endpoints[0].source_code = source
+        content = gen._generate_endpoint_doc(fs.endpoints[0], fs)
+
+    assert f"`````java\n{source}\n`````" in content

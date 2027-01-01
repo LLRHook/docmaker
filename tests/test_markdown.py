@@ -813,13 +813,13 @@ class TestIndexGeneration:
 
     def test_generate_index_has_frontmatter(self, generator):
         index_path = generator._generate_index()
-        content = index_path.read_text()
+        content = index_path.read_text(encoding="utf-8")
         assert content.startswith("---\n")
         assert "title: Documentation Index" in content
 
     def test_generate_index_has_statistics(self, generator):
         index_path = generator._generate_index()
-        content = index_path.read_text()
+        content = index_path.read_text(encoding="utf-8")
         assert "## Statistics" in content
         assert "**Total Files:**" in content
         assert "**Total Classes:**" in content
@@ -827,7 +827,7 @@ class TestIndexGeneration:
 
     def test_generate_index_categorizes_controllers(self, generator):
         index_path = generator._generate_index()
-        content = index_path.read_text()
+        content = index_path.read_text(encoding="utf-8")
         assert "## Controllers" in content
         assert "[[UserController]]" in content
 
@@ -839,12 +839,12 @@ class TestIndexGeneration:
 
     def test_generate_endpoints_index_has_frontmatter(self, generator):
         ep_path = generator._generate_endpoints_index()
-        content = ep_path.read_text()
+        content = ep_path.read_text(encoding="utf-8")
         assert "title: API Endpoints" in content
 
     def test_generate_endpoints_index_has_table(self, generator):
         ep_path = generator._generate_endpoints_index()
-        content = ep_path.read_text()
+        content = ep_path.read_text(encoding="utf-8")
         assert "| Method | Path | Handler |" in content
         assert "`/api/users/{id}`" in content
 
@@ -961,7 +961,7 @@ class TestOutputPath:
     def test_output_path_mirrors_structure(self, generator, file_symbols):
         path = generator._get_output_path(file_symbols)
         assert path.name == "UserController.md"
-        assert "src/main/java/com/example" in str(path)
+        assert "src/main/java/com/example" in path.as_posix()
 
     def test_output_path_flat(self, tmp_path, symbol_table, file_symbols):
         config = OutputConfig(

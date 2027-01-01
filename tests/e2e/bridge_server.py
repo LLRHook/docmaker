@@ -320,7 +320,7 @@ class BridgeHandler(BaseHTTPRequestHandler):
 def main() -> None:
     port = int(sys.argv[1]) if len(sys.argv) > 1 else 8765
     server = HTTPServer(("127.0.0.1", port), BridgeHandler)
-    print(f"Bridge server ready on port {port}", flush=True)
+    print(f"Bridge server ready on port {server.server_port}", flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:

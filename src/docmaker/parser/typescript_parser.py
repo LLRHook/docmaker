@@ -43,12 +43,12 @@ class TypeScriptParser(BaseParser):
 
     def parse(self, file: SourceFile) -> FileSymbols:
         """Parse a TypeScript file and extract all symbols."""
-        content = self.read_file_content(file.path)
+        content = self.read_file_bytes(file.path)
 
         if file.path.suffix == ".tsx":
-            tree = self._tsx_parser.parse(content.encode("utf-8"))
+            tree = self._tsx_parser.parse(content)
         else:
-            tree = self._parser.parse(content.encode("utf-8"))
+            tree = self._parser.parse(content)
 
         symbols = FileSymbols(file=file)
         symbols.package = self._extract_module_name(file.path)
@@ -60,10 +60,6 @@ class TypeScriptParser(BaseParser):
         symbols.classes.extend(interfaces)
 
         return symbols
-
-    def _get_node_text(self, node: Node, content: str) -> str:
-        """Get the text content of a node."""
-        return content[node.start_byte : node.end_byte]
 
     def _extract_module_name(self, file_path: Path) -> str | None:
         """Extract module name from file path."""

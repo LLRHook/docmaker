@@ -1,7 +1,7 @@
 import { useState, useCallback, useRef, useEffect } from "react";
 import { usePyloid } from "../hooks/usePyloid";
 import { useSettings } from "../contexts/SettingsContext";
-import { GraphView, type GraphViewHandle } from "./GraphView";
+import { GraphView, type GraphViewHandle } from "./LazyGraphView";
 import type { CodeGraph } from "../types/graph";
 import type { LLMProvider } from "../types/settings";
 import { LLM_PROVIDER_LABELS, DEFAULT_SETTINGS } from "../types/settings";

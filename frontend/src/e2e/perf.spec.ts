@@ -1,5 +1,6 @@
 import { test, expect } from "@playwright/test";
 import { resolve } from "path";
+import { mockProject } from "./fixtures/mockProject";
 
 const FIXTURE_PATH = resolve(
   import.meta.dirname,
@@ -15,7 +16,7 @@ async function loadFixtureProject(page: import("@playwright/test").Page) {
   });
 
   // Open the path input modal
-  await page.getByRole("button", { name: /Open Project/i }).click();
+  await page.locator("header").getByRole("button", { name: "Open Project" }).click();
   await page.getByText("Enter path...").click();
 
   // Type the fixture path and submit
@@ -23,18 +24,8 @@ async function loadFixtureProject(page: import("@playwright/test").Page) {
   await input.fill(FIXTURE_PATH);
   await page.getByRole("button", { name: "Open", exact: true }).click();
 
-  // Wait for parsing status to appear and resolve
-  // In dev mode (no Pyloid), parseOnly will fail, so we check for either
-  // "ready" status or "error" status to know the attempt completed
-  await page.waitForFunction(
-    () => {
-      const statusEl = document.querySelector("[data-testid='status-message']");
-      if (!statusEl) return false;
-      const text = statusEl.textContent || "";
-      return text.includes("Loaded") || text.includes("error") || text.includes("Error");
-    },
-    { timeout: 15000 }
-  );
+  await expect(page.getByTestId("status-message")).toContainText("Loaded");
+  await expect(page.locator("canvas").first()).toBeVisible();
 }
 
 // Helper to extract perf metrics from the page
@@ -53,6 +44,7 @@ function findMetric(metrics: Array<{ name: string; duration: number }>, name: st
 
 test.describe("Performance benchmarks @perf", () => {
   test.beforeEach(async ({ page }) => {
+    await mockProject(page);
     await page.goto("/");
   });
 
@@ -65,19 +57,15 @@ test.describe("Performance benchmarks @perf", () => {
       console.log(`  ${m.name.padEnd(30)} ${m.duration.toFixed(1)}ms`);
     }
 
-    // These thresholds apply when the backend is running.
-    // In dev-only mode (no Pyloid), IPC calls time out — we just log metrics.
+    // These measure the browser and synthetic IPC round trip, not Python parsing.
     const projectLoad = findMetric(metrics, "app:projectLoad");
     const parseOnly = findMetric(metrics, "ipc:parseOnly");
 
     if (projectLoad) console.log(`\napp:projectLoad = ${projectLoad.duration}ms`);
     if (parseOnly) console.log(`ipc:parseOnly = ${parseOnly.duration}ms`);
 
-    // Only assert budgets if the backend responded (parse didn't time out)
-    if (parseOnly && parseOnly.duration < 9000) {
-      expect(projectLoad!.duration).toBeLessThan(5000);
-      expect(parseOnly.duration).toBeLessThan(10000);
-    }
+    expect(projectLoad?.duration).toBeLessThan(5000);
+    expect(parseOnly?.duration).toBeLessThan(10000);
   });
 
   test("settings modal render speed @perf", async ({ page }) => {
@@ -87,7 +75,7 @@ test.describe("Performance benchmarks @perf", () => {
 
     const start = Date.now();
     await page.keyboard.press("Control+,");
-    await expect(page.getByText("Graph View")).toBeVisible();
+    await expect(page.getByRole("button", { name: "Graph View" })).toBeVisible();
     const elapsed = Date.now() - start;
 
     console.log(`\nsettings:modalOpen = ${elapsed}ms`);

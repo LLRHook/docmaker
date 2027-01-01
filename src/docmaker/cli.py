@@ -1,5 +1,6 @@
 """Command-line interface for docmaker."""
 
+import json
 import logging
 import sys
 from pathlib import Path
@@ -15,14 +16,14 @@ from docmaker.pipeline import Pipeline
 console = Console()
 
 
-def setup_logging(verbose: bool) -> None:
+def setup_logging(verbose: bool, log_console: Console = console) -> None:
     """Configure logging with rich output."""
     level = logging.DEBUG if verbose else logging.INFO
     logging.basicConfig(
         level=level,
         format="%(message)s",
         datefmt="[%X]",
-        handlers=[RichHandler(console=console, rich_tracebacks=True)],
+        handlers=[RichHandler(console=log_console, rich_tracebacks=True)],
     )
 
 
@@ -55,6 +56,11 @@ def main():
     help="Only process changed files (default: full regeneration)",
 )
 @click.option(
+    "--changes",
+    is_flag=True,
+    help="With --incremental, emit JSON changes on stdout and progress on stderr.",
+)
+@click.option(
     "--no-llm",
     is_flag=True,
     default=False,
@@ -72,6 +78,7 @@ def generate(
     output: Path | None,
     config: Path | None,
     incremental: bool,
+    changes: bool,
     no_llm: bool,
     verbose: bool,
 ) -> None:
@@ -79,7 +86,10 @@ def generate(
 
     SOURCE_DIR is the path to the source code repository.
     """
-    setup_logging(verbose)
+    if changes and not incremental:
+        raise click.UsageError("--changes requires --incremental")
+    progress = Console(stderr=True) if changes else console
+    setup_logging(verbose, progress)
 
     try:
         cfg = DocmakerConfig.load(config)
@@ -92,14 +102,21 @@ def generate(
         if no_llm:
             cfg.llm.enabled = False
 
-        pipeline = Pipeline(cfg, console)
-        pipeline.run(incremental=incremental)
+        pipeline = Pipeline(cfg, progress)
+        pipeline.run(incremental=incremental, report_changes=changes)
+        if pipeline.changes is not None:
+            docs = pipeline.changes["docs"]
+            progress.print(
+                f"Markdown pages: {len(docs['written'])} written, "
+                f"{len(docs['reused'])} reused, {len(docs['removed'])} removed"
+            )
+            click.echo(json.dumps(pipeline.changes, indent=2))
         sys.exit(0)
 
     except Exception as e:
-        console.print(f"[bold red]Error:[/bold red] {e}")
+        progress.print(f"[bold red]Error:[/bold red] {e}")
         if verbose:
-            console.print_exception()
+            progress.print_exception()
         sys.exit(1)
 
 
@@ -197,7 +214,17 @@ def scan(source_dir: Path, config: Path | None) -> None:
 )
 def app(project: Path | None, dev: bool) -> None:
     """Launch the Docmaker desktop application with knowledge graph visualization."""
-    from docmaker.app.main import run_app
+    try:
+        from docmaker.app.main import run_app
+    except ImportError as exc:
+        top_module = exc.name.split(".")[0] if exc.name else ""
+        if top_module in ("pyloid", "PySide6"):
+            console.print(
+                "[bold red]Error:[/bold red] Desktop application dependencies are not installed.\n"
+                'Install them with: [cyan]pip install "docmaker\\[app]"[/cyan]'
+            )
+            sys.exit(1)
+        raise
 
     project_path = str(project.resolve()) if project else None
     sys.exit(run_app(dev_mode=dev, project_path=project_path))
@@ -228,6 +255,37 @@ def clear_cache(source_dir: Path, config: Path | None) -> None:
     except Exception as e:
         console.print(f"[bold red]Error:[/bold red] {e}")
         sys.exit(1)
+
+
+@main.command()
+@click.argument("source_dir", type=click.Path(exists=True, file_okay=False, path_type=Path))
+@click.option("-c", "--config", type=click.Path(exists=True, dir_okay=False, path_type=Path))
+@click.option(
+    "-o",
+    "--output",
+    required=True,
+    type=click.Path(dir_okay=False, path_type=Path),
+    help="Create a new, standalone HTML file for this snapshot.",
+)
+def impact(source_dir: Path, config: Path | None, output: Path) -> None:
+    """Explore explicit imports in the last generated snapshot without scanning again."""
+    from docmaker.cache import CacheManager
+    from docmaker.impact import render_impact
+
+    if output.suffix.lower() != ".html":
+        raise click.UsageError("Choose an output filename ending in .html.")
+    try:
+        settings = DocmakerConfig.load(config)
+        cache = CacheManager(source_dir / settings.cache_file).load()
+        page = render_impact(cache)
+        with output.open("x", encoding="utf-8", newline="\n") as stream:
+            stream.write(page)
+    except FileExistsError as exc:
+        raise click.ClickException("File exists. Choose a new report name.") from exc
+    except (OSError, ValueError, TypeError, KeyError) as exc:
+        raise click.ClickException(str(exc)) from exc
+
+    click.echo(f"Wrote {output}. This private snapshot includes relative paths and symbol names.")
 
 
 if __name__ == "__main__":

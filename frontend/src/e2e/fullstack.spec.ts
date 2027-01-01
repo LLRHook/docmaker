@@ -1,11 +1,33 @@
 import { test, expect, type Page } from "@playwright/test";
-import { spawn, type ChildProcess } from "child_process";
-import { resolve } from "path";
+import { spawn, type ChildProcess } from "node:child_process";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { delimiter, resolve } from "node:path";
 
-const BRIDGE_PORT = 8765;
-const BRIDGE_URL = `http://127.0.0.1:${BRIDGE_PORT}`;
-const PROJECT_PATH =
-  process.env.DOCMAKER_E2E_PROJECT || "C:\\Users\\victo\\git\\knock";
+// Use a deterministic Java project when no external project was supplied.
+// A real parser, symbol table and graph builder run on every test.
+function createProject(directory: string) {
+  mkdirSync(directory, { recursive: true });
+  for (let i = 0; i < 125; i++) {
+    const name = `Route${String(i).padStart(3, "0")}`;
+    writeFileSync(resolve(directory, name + ".java"), `package demo.harbor;
+
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.RestController;
+
+@RestController
+public class ${name} {
+    @GetMapping("/piers/${i}")
+    public String listPier${i}() {
+        return "Pier ${i}";
+    }
+}
+`);
+  }
+  return directory;
+}
+
+let projectPath: string;
+let bridgeUrl: string;
 
 // Path to the bridge server script (relative to repo root)
 const BRIDGE_SCRIPT = resolve(
@@ -21,8 +43,19 @@ const BRIDGE_SCRIPT = resolve(
 let bridgeProcess: ChildProcess;
 
 test.beforeAll(async () => {
-  bridgeProcess = spawn("python", [BRIDGE_SCRIPT, String(BRIDGE_PORT)], {
+  const info = test.info();
+  const root = resolve(info.project.outputDir, "bridge-" + info.workerIndex);
+  const home = resolve(root, "settings");
+  mkdirSync(home, { recursive: true });
+  projectPath = process.env.DOCMAKER_E2E_PROJECT || createProject(resolve(root, "java"));
+  const src = resolve(BRIDGE_SCRIPT, "../../../src");
+  bridgeProcess = spawn(process.env.DOCMAKER_E2E_PYTHON || "python", [BRIDGE_SCRIPT, "0"], {
     stdio: ["ignore", "pipe", "pipe"],
+    env: {
+      ...process.env,
+      HOME: home, USERPROFILE: home, APPDATA: home,
+      PYTHONPATH: [src, process.env.PYTHONPATH].filter(Boolean).join(delimiter),
+    },
   });
 
   // Wait for "Bridge server ready" on stdout
@@ -34,7 +67,9 @@ test.beforeAll(async () => {
 
     bridgeProcess.stdout!.on("data", (chunk: Buffer) => {
       const text = chunk.toString();
-      if (text.includes("Bridge server ready")) {
+      const match = /Bridge server ready on port (\d+)/.exec(text);
+      if (match) {
+        bridgeUrl = "http://127.0.0.1:" + match[1];
         clearTimeout(timeout);
         resolve();
       }
@@ -71,6 +106,8 @@ test.afterAll(async () => {
 function bridgeInitScript(bridgeUrl: string): string {
   return `
     window.__PYLOID__ = {};
+    window.__DOCMAKER_PERF = true;
+    localStorage.setItem("docmaker-settings", JSON.stringify({general: {firstRunCompleted: true}}));
     window.ipc = {
       DocmakerAPI: new Proxy({}, {
         get(_target, method) {
@@ -89,30 +126,27 @@ function bridgeInitScript(bridgeUrl: string): string {
 }
 
 async function setupPage(page: Page) {
-  await page.addInitScript(bridgeInitScript(BRIDGE_URL));
+  await page.addInitScript(bridgeInitScript(bridgeUrl));
   await page.goto("/");
   // Wait for Pyloid ready state (pyloid-js polls for window.__PYLOID__)
-  await page.waitForFunction(() => !!window.__PYLOID__, { timeout: 5000 });
+  await page.waitForFunction(() => !!window.__PYLOID__, undefined, { timeout: 5000 });
 }
 
 async function loadProject(page: Page) {
-  await page.getByRole("button", { name: /Open Project/i }).click();
+  await page.getByRole("banner").getByRole("button", { name: "Open Project" }).click();
   await page.getByText("Enter path...").click();
 
   const input = page.getByPlaceholder(/path/i);
-  await input.fill(PROJECT_PATH);
-  await page.getByRole("button", { name: "Open", exact: true }).click();
+  await input.fill(projectPath);
+  // Wait for the debounced save to finish before this page can shut down.
+  const [saved] = await Promise.all([
+    page.waitForResponse(bridgeUrl + "/ipc/save_settings_ipc"),
+    page.getByRole("button", { name: "Open", exact: true }).click(),
+  ]);
+  expect(await saved.json()).toEqual({ success: true });
 
-  // Wait for load to complete (success or error)
-  await page.waitForFunction(
-    () => {
-      const el = document.querySelector("[data-testid='status-message']");
-      if (!el) return false;
-      const text = el.textContent || "";
-      return text.includes("Loaded") || text.includes("error") || text.includes("Error");
-    },
-    { timeout: 120_000 }
-  );
+  await expect(page.getByTestId("status-message")).toContainText("Loaded", { timeout: 90_000 });
+  await expect(page.locator("canvas").first()).toBeVisible();
 }
 
 async function getMetrics(page: Page) {
@@ -168,15 +202,6 @@ test.describe("Full-stack E2E with real project", () => {
   });
 
   test("parse performance within budget @perf @fullstack", async ({ page }) => {
-    // Enable perf collection before navigating
-    await page.evaluate(() => {
-      window.__DOCMAKER_PERF = true;
-    });
-
-    // Re-navigate with perf enabled
-    await page.goto("/");
-    await page.waitForFunction(() => !!window.__PYLOID__, { timeout: 5000 });
-
     await loadProject(page);
 
     const metrics = await getMetrics(page);
@@ -189,16 +214,10 @@ test.describe("Full-stack E2E with real project", () => {
     const parseOnly = findMetric(metrics, "ipc:parseOnly");
     const projectLoad = findMetric(metrics, "app:projectLoad");
 
-    if (parseOnly) console.log(`\nipc:parseOnly = ${parseOnly.duration}ms`);
-    if (projectLoad) console.log(`app:projectLoad = ${projectLoad.duration}ms`);
-
-    // Real project budgets (507 Java files)
-    if (parseOnly) {
-      expect(parseOnly.duration).toBeLessThan(30_000);
-    }
-    if (projectLoad) {
-      expect(projectLoad.duration).toBeLessThan(35_000);
-    }
+    expect(parseOnly).toBeDefined();
+    expect(projectLoad).toBeDefined();
+    expect(parseOnly!.duration).toBeLessThan(30_000);
+    expect(projectLoad!.duration).toBeLessThan(35_000);
   });
 
   test("sidebar shows real class and endpoint nodes", async ({ page }) => {

@@ -8,7 +8,9 @@ Or use the build script:
     python packaging/scripts/build.py
 """
 
+import os
 import platform
+import re
 from pathlib import Path
 
 # Determine paths
@@ -17,6 +19,17 @@ PROJECT_ROOT = SPEC_DIR.parent
 PACKAGING_DIR = PROJECT_ROOT / "packaging"
 FRONTEND_DIST = PROJECT_ROOT / "frontend" / "dist"
 ICONS_DIR = PACKAGING_DIR / "icons"
+
+# Tags include "v" while manual builds accept the version directly.
+# Windows and macOS also require a numeric component for the file version.
+version = os.environ.get("DOCMAKER_BUILD_VERSION", "1.0.0").removeprefix("v")
+match = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)(?:[-+][A-Za-z0-9.+-]+)?", version)
+if not match:
+    raise ValueError("Expected a release version such as 1.2.3 or v1.2.3-rc.1")
+parts = tuple(int(component) for component in match.groups())
+if any(component > 65535 for component in parts):
+    raise ValueError("File version components must fit in 16 bits")
+numeric_version = ".".join(map(str, parts))
 
 # Platform detection
 IS_WINDOWS = platform.system() == "Windows"
@@ -50,7 +63,7 @@ hidden_imports = [
     "docmaker.pipeline",
     "docmaker.parser",
     "docmaker.parser.registry",
-    "docmaker.parser.base_parser",
+    "docmaker.parser.base",
     "docmaker.parser.go_parser",
     "docmaker.parser.java_parser",
     "docmaker.parser.javascript_parser",
@@ -125,7 +138,21 @@ a = Analysis(
     optimize=0,
 )
 
-# Remove duplicate entries
+# The Windows Qt wheel ships the debug and release WebEngine packs
+# together. Keep the standard files and all locales in this release build.
+if IS_WINDOWS:
+    destinations = {dest for dest, _, _ in a.datas}
+
+    def duplicate_debug_pack(dest):
+        path = Path(dest)
+        return (
+            path.name.startswith("qtwebengine_")
+            and path.name.endswith(".debug.pak")
+            and str(path.with_name(path.name.replace(".debug.pak", ".pak"))) in destinations
+        )
+
+    a.datas = [item for item in a.datas if not duplicate_debug_pack(item[0])]
+
 pyz = PYZ(a.pure)
 
 # Platform-specific executable settings
@@ -150,7 +177,13 @@ if ICON_PATH:
 if IS_WINDOWS:
     version_file = PACKAGING_DIR / "version_info.txt"
     if version_file.exists():
-        exe_kwargs["version"] = str(version_file)
+        # Generate the resource in the build directory, leaving tracked sources intact.
+        template = version_file.read_text(encoding="utf-8")
+        rendered = template.replace("@FILE_VERSION@", str((*parts, 0)))
+        rendered = rendered.replace("@PRODUCT_VERSION@", version)
+        resource = Path(workpath) / "windows-version.txt"
+        resource.write_text(rendered, encoding="utf-8")
+        exe_kwargs["version"] = str(resource)
 
 exe = EXE(
     pyz,
@@ -183,8 +216,8 @@ if IS_MACOS:
             "CFBundleDisplayName": "Docmaker",
             "CFBundleGetInfoString": "Code-to-Knowledge Pipeline",
             "CFBundleIdentifier": "com.docmaker.app",
-            "CFBundleVersion": "0.1.0",
-            "CFBundleShortVersionString": "0.1.0",
+            "CFBundleVersion": numeric_version,
+            "CFBundleShortVersionString": numeric_version,
             "NSHighResolutionCapable": True,
             "NSRequiresAquaSystemAppearance": False,  # Support dark mode
             "LSMinimumSystemVersion": "10.15",
