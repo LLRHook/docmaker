@@ -1,5 +1,6 @@
 """Command-line interface for docmaker."""
 
+import json
 import logging
 import sys
 from pathlib import Path
@@ -15,14 +16,14 @@ from docmaker.pipeline import Pipeline
 console = Console()
 
 
-def setup_logging(verbose: bool) -> None:
+def setup_logging(verbose: bool, log_console: Console = console) -> None:
     """Configure logging with rich output."""
     level = logging.DEBUG if verbose else logging.INFO
     logging.basicConfig(
         level=level,
         format="%(message)s",
         datefmt="[%X]",
-        handlers=[RichHandler(console=console, rich_tracebacks=True)],
+        handlers=[RichHandler(console=log_console, rich_tracebacks=True)],
     )
 
 
@@ -55,6 +56,11 @@ def main():
     help="Only process changed files (default: full regeneration)",
 )
 @click.option(
+    "--changes",
+    is_flag=True,
+    help="With --incremental, emit JSON changes on stdout and progress on stderr.",
+)
+@click.option(
     "--no-llm",
     is_flag=True,
     default=False,
@@ -72,6 +78,7 @@ def generate(
     output: Path | None,
     config: Path | None,
     incremental: bool,
+    changes: bool,
     no_llm: bool,
     verbose: bool,
 ) -> None:
@@ -79,7 +86,10 @@ def generate(
 
     SOURCE_DIR is the path to the source code repository.
     """
-    setup_logging(verbose)
+    if changes and not incremental:
+        raise click.UsageError("--changes requires --incremental")
+    progress = Console(stderr=True) if changes else console
+    setup_logging(verbose, progress)
 
     try:
         cfg = DocmakerConfig.load(config)
@@ -92,14 +102,21 @@ def generate(
         if no_llm:
             cfg.llm.enabled = False
 
-        pipeline = Pipeline(cfg, console)
-        pipeline.run(incremental=incremental)
+        pipeline = Pipeline(cfg, progress)
+        pipeline.run(incremental=incremental, report_changes=changes)
+        if pipeline.changes is not None:
+            docs = pipeline.changes["docs"]
+            progress.print(
+                f"Markdown pages: {len(docs['written'])} written, "
+                f"{len(docs['reused'])} reused, {len(docs['removed'])} removed"
+            )
+            click.echo(json.dumps(pipeline.changes, indent=2))
         sys.exit(0)
 
     except Exception as e:
-        console.print(f"[bold red]Error:[/bold red] {e}")
+        progress.print(f"[bold red]Error:[/bold red] {e}")
         if verbose:
-            console.print_exception()
+            progress.print_exception()
         sys.exit(1)
 
 

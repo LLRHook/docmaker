@@ -53,6 +53,7 @@ class CacheData:
     output_signature: str = ""
     moc_paths: list[str] = field(default_factory=list)
     entries: dict[str, CacheEntry] | None = None
+    overview_hashes: dict[str, str] = field(default_factory=dict)
 
     def __post_init__(self):
         if self.entries is None:
@@ -135,6 +136,7 @@ class CacheManager:
             raw_saved_at_ns = data.get("saved_at_ns", 0)
             raw_output_sig = data.get("output_signature", "")
             raw_moc_paths = data.get("moc_paths", [])
+            raw_overviews = data.get("overview_hashes", {})
 
             moc_paths = (
                 [p for p in raw_moc_paths if isinstance(p, str)]
@@ -149,6 +151,16 @@ class CacheManager:
                 output_signature=raw_output_sig if isinstance(raw_output_sig, str) else "",
                 moc_paths=moc_paths,
                 entries=entries,
+                overview_hashes={
+                    name: digest
+                    for name, digest in raw_overviews.items()
+                    if isinstance(digest, str)
+                    and (
+                        name in ("index.md", "endpoints.md") or Path(name).name.startswith("MOC - ")
+                    )
+                }
+                if isinstance(raw_overviews, dict)
+                else {},
             )
         except (
             UnicodeDecodeError,
@@ -178,6 +190,7 @@ class CacheManager:
             "saved_at_ns": self._cache.saved_at_ns,
             "output_signature": self._cache.output_signature,
             "moc_paths": list(self._cache.moc_paths),
+            "overview_hashes": self._cache.overview_hashes,
             "entries": {path: asdict(entry) for path, entry in self._cache.entries.items()},
         }
 

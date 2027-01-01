@@ -1,8 +1,13 @@
 """Markdown generator for Obsidian documentation."""
 
+import hashlib
+import json
 import logging
+import os
+import re
 from datetime import datetime
 from pathlib import Path
+from urllib.parse import quote
 
 from docmaker.config import OutputConfig
 from docmaker.generator.linker import ImportLinker
@@ -18,18 +23,57 @@ from docmaker.models import (
 logger = logging.getLogger(__name__)
 
 
+def _yaml_name(value: str) -> str:
+    """Keep ordinary names plain and quote punctuation as a YAML string."""
+    if re.fullmatch(r"[a-zA-Z_][\w./ -]*", value) and value.lower() not in {
+        "null",
+        "true",
+        "false",
+        "yes",
+        "no",
+        "on",
+        "off",
+    }:
+        return value
+    return json.dumps(value, ensure_ascii=False)
+
+
 class MarkdownGenerator:
     """Generates Obsidian-compatible markdown documentation."""
 
-    def __init__(self, config: OutputConfig, symbol_table: SymbolTable):
+    def __init__(
+        self,
+        config: OutputConfig,
+        symbol_table: SymbolTable,
+        *,
+        previous_overviews: dict[str, str] | None = None,
+    ):
         self.config = config
         self.symbol_table = symbol_table
         self.linker = ImportLinker(symbol_table)
         self.output_dir = config.output_dir
+        self.previous_overviews = previous_overviews or {}
+        self.overview_hashes: dict[str, str] = {}
+        self._reused: set[Path] = set()
+
+    def _write_overview(self, path: Path, lines: list[str]) -> None:
+        """Keep generation dates of unchanged indexes and package pages."""
+        name = path.relative_to(self.output_dir).as_posix()
+        stable = "\n".join(
+            line for line in lines if not line.startswith(("generated: ", "*Generated: "))
+        )
+        digest = hashlib.sha256(stable.encode("utf-8")).hexdigest()
+        self.overview_hashes[name] = digest
+        if self.previous_overviews.get(name) == digest and path.is_file():
+            self._reused.add(path)
+            return
+        path.write_text("\n".join(lines), encoding="utf-8")
 
     def generate_all(self, only_files: set[Path] | None = None) -> list[Path]:
         """Generate documentation for all (or a targeted subset of) files in the symbol table."""
         generated_files = []
+        self.overview_hashes.clear()
+        self._reused.clear()
 
         self.output_dir.mkdir(parents=True, exist_ok=True)
 
@@ -54,16 +98,12 @@ class MarkdownGenerator:
             endpoints_index = self._generate_endpoints_index()
             if endpoints_index:
                 generated_files.append(endpoints_index)
-            else:
-                stale_endpoints = self.output_dir / "endpoints.md"
-                if stale_endpoints.exists():
-                    stale_endpoints.unlink()
 
         if self.config.generate_moc:
             moc_files = self._generate_moc_pages()
             generated_files.extend(moc_files)
 
-        return generated_files
+        return [path for path in generated_files if path not in self._reused]
 
     def get_output_path(self, file_symbols: FileSymbols) -> Path:
         """Public helper returning the output markdown path for a file."""
@@ -147,8 +187,8 @@ class MarkdownGenerator:
 
         lines = [
             "---",
-            f"title: {file_symbols.file.relative_path.stem}",
-            f"path: {file_symbols.file.relative_path.as_posix()}",
+            f"title: {_yaml_name(file_symbols.file.relative_path.stem)}",
+            f"path: {_yaml_name(file_symbols.file.relative_path.as_posix())}",
             f"language: {file_symbols.file.language.value}",
             f"category: {file_symbols.file.category.value}",
             "tags:",
@@ -160,7 +200,7 @@ class MarkdownGenerator:
             for alias in aliases:
                 lines.append(f"  - {alias}")
         if file_symbols.package:
-            lines.append(f"package: {file_symbols.package}")
+            lines.append(f"package: {_yaml_name(file_symbols.package)}")
         lines.append(f"generated: {datetime.now().isoformat()}")
         lines.append("---\n")
         return "\n".join(lines)
@@ -492,8 +532,7 @@ class MarkdownGenerator:
             lines.append("")
 
         index_path = self.output_dir / "index.md"
-        with open(index_path, "w", encoding="utf-8") as f:
-            f.write("\n".join(lines))
+        self._write_overview(index_path, lines)
 
         return index_path
 
@@ -531,15 +570,23 @@ class MarkdownGenerator:
             lines.append("")
 
         index_path = self.output_dir / "endpoints.md"
-        with open(index_path, "w", encoding="utf-8") as f:
-            f.write("\n".join(lines))
+        self._write_overview(index_path, lines)
 
         return index_path
+
+    def _file_link(self, symbols: FileSymbols, moc_dir: Path) -> str:
+        """Use a relative Markdown link when a stem contains WikiLink delimiters."""
+        stem = symbols.file.relative_path.stem
+        if not any(char in stem for char in "#[]|^"):
+            return f"[[{stem}]]"
+        target = Path(os.path.relpath(self._get_output_path(symbols), moc_dir)).as_posix()
+        label = stem.replace("[", r"\[").replace("]", r"\]")
+        return f"[{label}]({quote(target)})"
 
     def _generate_moc_pages(self) -> list[Path]:
         """Generate Map of Content (MOC) index pages per package directory.
 
-        Creates a _MOC.md file in each package directory listing all classes,
+        Creates a MOC page in each package directory listing all classes,
         files, and sub-packages in that package. This enables Obsidian's graph
         view to show package-level navigation.
         """
@@ -583,15 +630,20 @@ class MarkdownGenerator:
 
             pkg_name = pkg.split(".")[-1] if pkg else "root"
             moc_title = f"MOC - {pkg_name}" if pkg else "MOC - Root"
+            if self.config.mirror_source_structure and file_symbols_list:
+                first = min(file_symbols_list, key=lambda fs: fs.file.relative_path.as_posix())
+                moc_dir = self.output_dir / first.file.relative_path.parent
+            else:
+                moc_dir = self.output_dir.joinpath(*pkg.split("."))
 
             lines = []
             lines.append("---")
-            lines.append(f"title: {moc_title}")
+            lines.append(f"title: {_yaml_name(moc_title)}")
             lines.append("tags:")
             lines.append("  - MOC")
             lines.append("  - package")
             if pkg:
-                lines.append(f"package: {pkg}")
+                lines.append(f"package: {_yaml_name(pkg)}")
             lines.append(f"generated: {datetime.now().isoformat()}")
             lines.append("---\n")
 
@@ -647,8 +699,7 @@ class MarkdownGenerator:
             if functions_in_pkg:
                 lines.append("## Functions\n")
                 for func, fs in sorted(functions_in_pkg, key=lambda x: x[0].name):
-                    file_stem = fs.file.relative_path.stem
-                    lines.append(f"- `{func.name}()` in [[{file_stem}]]")
+                    lines.append(f"- `{func.name}()` in {self._file_link(fs, moc_dir)}")
                 lines.append("")
 
             # Endpoints in this package
@@ -668,28 +719,14 @@ class MarkdownGenerator:
             if file_symbols_list:
                 lines.append("## Files\n")
                 for fs in sorted(file_symbols_list, key=lambda f: f.file.relative_path.name):
-                    stem = fs.file.relative_path.stem
-                    lines.append(f"- [[{stem}]] (`{fs.file.relative_path.as_posix()}`)")
+                    link = self._file_link(fs, moc_dir)
+                    lines.append(f"- {link} (`{fs.file.relative_path.as_posix()}`)")
                 lines.append("")
-
-            # Determine output path
-            if self.config.mirror_source_structure and file_symbols_list:
-                # Place MOC alongside the files in the mirrored structure
-                first_file = sorted(
-                    file_symbols_list, key=lambda f: f.file.relative_path.as_posix()
-                )[0]
-                moc_dir = self.output_dir / first_file.file.relative_path.parent
-            elif pkg:
-                # Use package path as directory
-                moc_dir = self.output_dir / pkg.replace(".", "/")
-            else:
-                moc_dir = self.output_dir
 
             moc_dir.mkdir(parents=True, exist_ok=True)
             moc_path = moc_dir / f"MOC - {pkg_name}.md"
 
-            with open(moc_path, "w", encoding="utf-8") as f:
-                f.write("\n".join(lines))
+            self._write_overview(moc_path, lines)
 
             generated.append(moc_path)
             logger.debug(f"Generated MOC: {moc_path}")

@@ -30,6 +30,8 @@ class Pipeline:
         self.cache = CacheManager(config.source_dir / config.cache_file)
         self.parser_registry = get_parser_registry()
         self.symbol_table = SymbolTable()
+        self.changes: dict[str, dict[str, list[str]]] | None = None
+        self._overviews: dict[str, str] = {}
 
     def _output_signature(self) -> str:
         """Build a stable signature of output settings that affect rendered docs."""
@@ -44,20 +46,58 @@ class Pipeline:
         }
         return json.dumps(payload, sort_keys=True)
 
-    def _safe_unlink_in_output(self, path: Path) -> None:
-        """Remove a generated file only if it resolves inside output_dir."""
-        output_root = self.config.output.output_dir.resolve()
+    def _cached_docs(self) -> set[Path]:
+        """Only track pages that belong to the selected output directory."""
+        data = self.cache.load()
         try:
-            resolved = path.resolve()
-            resolved.relative_to(output_root)
-        except (ValueError, OSError):
-            return
+            settings = json.loads(data.output_signature)
+        except ValueError:
+            return set()
+        root = self.config.output.output_dir.resolve()
+        if not isinstance(settings, dict) or settings.get("output_dir") != root.as_posix():
+            return set()
 
-        if resolved.exists() and resolved.is_file():
+        pages = set()
+        for entry in data.entries.values():
+            if not entry.output_path:
+                continue
+            source = Path(entry.relative_path)
+            if not settings.get("mirror_source_structure", True):
+                source = Path(source.name)
+            if source.name and source.with_suffix(".md") == Path(entry.output_path):
+                pages.add(Path(entry.output_path))
+
+        if data.overview_hashes:
+            pages.update(map(Path, data.overview_hashes))
+        else:
+            # Older v2 caches recorded only MOCs and the output settings.
+            if pages and settings.get("generate_index"):
+                pages.add(Path("index.md"))
+                if any(e.symbols and e.symbols.get("endpoints") for e in data.entries.values()):
+                    pages.add(Path("endpoints.md"))
+            pages.update(Path(p) for p in data.moc_paths if Path(p).name.startswith("MOC - "))
+        return {
+            p
+            for p in pages
+            if not p.anchor and ".." not in p.parts and p.suffix == ".md" and "\0" not in str(p)
+        }
+
+    def _remove_stale_docs(self, stale: set[Path]) -> list[str]:
+        """Never guess a deleted file's output or follow a link outside the vault."""
+        root = self.config.output.output_dir.resolve()
+        removed = []
+        for relative in stale:
+            path = root / relative
             try:
-                resolved.unlink()
+                if path.is_symlink() or not path.resolve().is_relative_to(root):
+                    continue
+                path.unlink()
+                removed.append(relative.as_posix())
+            except FileNotFoundError:
+                continue
             except OSError as exc:
-                logger.warning("Failed to remove stale doc %s: %s", resolved, exc)
+                logger.warning("Failed to remove stale doc %s: %s", path, exc)
+        return sorted(removed)
 
     @staticmethod
     def _short_import_names(modules: list[str]) -> set[str]:
@@ -137,54 +177,37 @@ class Pipeline:
 
         return affected
 
-    def _cleanup_stale_mocs(self, previous_mocs: list[str], current_generated: list[Path]) -> None:
-        """Remove MOC files from a prior run that are no longer part of the vault."""
-        if not previous_mocs:
-            return
-        output_root = self.config.output.output_dir.resolve()
-        current_rel: set[str] = set()
-        for path in current_generated:
-            try:
-                current_rel.add(path.resolve().relative_to(output_root).as_posix())
-            except ValueError:
-                pass
-
-        for old_moc in previous_mocs:
-            if old_moc not in current_rel:
-                self._safe_unlink_in_output(output_root / old_moc)
-
-    def _collect_moc_rel_paths(self, generated: list[Path]) -> list[str]:
-        """Return output-dir-relative POSIX paths of generated MOC pages."""
-        output_root = self.config.output.output_dir.resolve()
-        mocs: list[str] = []
-        for path in generated:
-            if path.name.startswith("MOC - "):
-                try:
-                    mocs.append(path.resolve().relative_to(output_root).as_posix())
-                except ValueError:
-                    pass
-        return sorted(mocs)
-
-    def run(self, incremental: bool = False) -> list[Path]:
-        """Run the complete pipeline."""
+    def run(self, incremental: bool = False, *, report_changes: bool = False) -> list[Path]:
+        """Run the pipeline, optionally retaining relative change lists for an incremental run."""
         self.console.print("\n[bold blue]Docmaker - Code to Knowledge Pipeline[/bold blue]\n")
-
+        self.changes = None
+        self._overviews = {}
+        self.symbol_table = SymbolTable()
         files = self._crawl_files(use_cache=incremental)
         if not files:
-            if incremental:
-                cache_data = self.cache.load()
-                deleted = self.cache.get_deleted_files([])
-                if deleted:
-                    self._remove_deleted_files(deleted)
-                    self._cleanup_empty_vault(cache_data.moc_paths)
-                    self.cache.set_output_metadata(self._output_signature(), [])
-                    self.cache.save()
             self.console.print("[yellow]No source files found.[/yellow]")
-            return []
-
         if incremental:
-            return self._run_incremental(files)
+            return self._run_incremental(files, report_changes)
+        if not files:
+            return []
+        previous = self._cached_docs()
+        generated = self._run_full(files)
+        if previous:
+            self._remove_stale_docs(previous - self._cached_docs())
+        return generated
 
+    def _record_docs(self, current: set[Path], generated: list[Path], removed: list[str]) -> None:
+        if self.changes is None:
+            return
+        root = self.config.output.output_dir
+        written = {p.relative_to(root) for p in generated}
+        self.changes["docs"] = {
+            "written": sorted(p.as_posix() for p in written),
+            "reused": sorted(p.as_posix() for p in current - written),
+            "removed": removed,
+        }
+
+    def _run_full(self, files: list[SourceFile]) -> list[Path]:
         files = self._classify_files(files)
 
         relevant_files = [
@@ -197,23 +220,37 @@ class Pipeline:
 
         generated = self._generate_docs()
 
+        self.cache.load().entries.clear()
         self._update_cache(files, generated=generated)
 
         self._print_summary(files, generated)
 
         return generated
 
-    def _run_incremental(self, all_files: list[SourceFile]) -> list[Path]:
-        """Run incremental update while preserving a complete symbol table and vault indexes."""
+    def _run_incremental(self, all_files: list[SourceFile], report_changes: bool) -> list[Path]:
+        """Use the crawl and the pre-update cache for both generation and reporting."""
         cache_data = self.cache.load()
-        previous_mocs = list(cache_data.moc_paths)
-        current_sig = self._output_signature()
-        output_sig_changed = bool(
-            cache_data.output_signature and cache_data.output_signature != current_sig
-        )
-
+        output_sig_changed = cache_data.output_signature != self._output_signature()
         changed = self.cache.get_changed_files(all_files)
         deleted = self.cache.get_deleted_files(all_files)
+        needs_build = bool(changed or deleted or (all_files and output_sig_changed))
+        previous = self._cached_docs() if needs_build or report_changes else set()
+        changed_rel_keys = {f.relative_path.as_posix() for f in changed}
+        missing = set()
+        if report_changes:
+            before = cache_data.entries.keys()
+            self.changes = {
+                "sources": {
+                    "added": sorted(changed_rel_keys - before),
+                    "modified": sorted(changed_rel_keys & before),
+                    "removed": sorted(deleted),
+                    "unchanged": sorted(before - changed_rel_keys - set(deleted)),
+                }
+            }
+            # Direct lookups only. No output directory walk or Markdown reads.
+            root = self.config.output.output_dir
+            if not output_sig_changed:
+                missing = {p for p in previous if not (root / p).is_file()}
 
         if deleted:
             self.console.print(f"[yellow]Detected {len(deleted)} deleted files[/yellow]")
@@ -222,11 +259,11 @@ class Pipeline:
             f"[cyan]Incremental mode: {len(changed)}/{len(all_files)} files changed[/cyan]"
         )
 
-        if not changed and not deleted and not output_sig_changed:
+        if not needs_build and not missing:
+            self._record_docs(previous, [], [])
             self.console.print("[green]All files are up to date.[/green]")
             return []
 
-        changed_rel_keys = {f.relative_path.as_posix() for f in changed}
         unchanged = [f for f in all_files if f.relative_path.as_posix() not in changed_rel_keys]
 
         # Capture per-file symbol footprint before updating or deleting cache entries
@@ -235,9 +272,8 @@ class Pipeline:
             for rel_key in (changed_rel_keys | set(deleted))
         }
 
-        # Remove stale generated markdown files and cache entries for deleted source files
-        if deleted:
-            self._remove_deleted_files(deleted)
+        for key in deleted:
+            self.cache.remove_file(key)
 
         # Restore cached symbols for unchanged files (falling back to parsing if v1 cache)
         fallback_parse: list[SourceFile] = []
@@ -289,18 +325,13 @@ class Pipeline:
             if old_first != new_first:
                 touched_imported |= old_imports | new_imports
 
-        # If a changed file became IGNORE/TEST, remove its previously generated doc
-        for sf in classified_changed:
-            if sf.category in (FileCategory.IGNORE, FileCategory.TEST):
-                old_out = self.cache.get_output_path(sf.relative_path)
-                if old_out:
-                    self._safe_unlink_in_output(self.config.output.output_dir / old_out)
-
-        if not self.symbol_table.files:
-            self._cleanup_empty_vault(previous_mocs)
-            self._update_cache(classified_changed + fallback_parse, generated=[])
-            self._print_summary(classified_changed, [])
-            return []
+        if missing:
+            changed_paths.update(
+                sf.path
+                for sf in unchanged
+                if (out := self.cache.get_output_path(sf.relative_path)) and Path(out) in missing
+            )
+        changed_paths.update(sf.path for sf in fallback_parse)
 
         only_files = (
             None
@@ -312,38 +343,17 @@ class Pipeline:
             )
         )
 
-        generated = self._generate_docs(only_files=only_files)
-        self._cleanup_stale_mocs(previous_mocs, generated)
-
-        self._update_cache(classified_changed + fallback_parse, generated=generated)
+        generated = self._generate_docs(
+            only_files=only_files,
+            previous_overviews=None if output_sig_changed else cache_data.overview_hashes,
+        )
+        updated = all_files if output_sig_changed else classified_changed + fallback_parse
+        self._update_cache(updated, generated=generated)
+        current = self._cached_docs()
+        removed = self._remove_stale_docs(previous - current)
+        self._record_docs(current, generated, removed)
         self._print_summary(classified_changed, generated)
         return generated
-
-    def _remove_deleted_files(self, deleted_rel_paths: list[str]) -> None:
-        """Remove stale markdown outputs and cache entries for deleted source files."""
-        output_dir = self.config.output.output_dir
-        for rel_str in deleted_rel_paths:
-            cached_out = self.cache.get_output_path(rel_str)
-            if cached_out:
-                self._safe_unlink_in_output(output_dir / cached_out)
-            else:
-                rel_path = Path(rel_str)
-                md_name = rel_path.stem + ".md"
-                fallback_out = (
-                    output_dir / rel_path.parent / md_name
-                    if self.config.output.mirror_source_structure
-                    else output_dir / md_name
-                )
-                self._safe_unlink_in_output(fallback_out)
-            self.cache.remove_file(Path(rel_str))
-
-    def _cleanup_empty_vault(self, previous_mocs: list[str]) -> None:
-        """Remove top-level index/endpoint/MOC files when no documented files remain."""
-        output_dir = self.config.output.output_dir
-        for name in ("index.md", "endpoints.md"):
-            self._safe_unlink_in_output(output_dir / name)
-        for old_moc in previous_mocs:
-            self._safe_unlink_in_output(output_dir / old_moc)
 
     def _crawl_files(self, use_cache: bool = False) -> list[SourceFile]:
         """Crawl the source directory for files."""
@@ -419,10 +429,13 @@ class Pipeline:
                 symbols = self.parser_registry.parse(file)
                 if symbols:
                     self.symbol_table.add_file_symbols(symbols)
+                elif self.changes is not None or self.cache.get_output_path(file.relative_path):
+                    # A transient read or parse failure must not count as a deletion.
+                    raise ValueError(f"Could not parse {file.relative_path.as_posix()}")
                 progress.advance(task)
 
         self.console.print(
-            f"[green]OK[/green] Parsed {len(self.symbol_table.files)} files, "
+            f"[green]OK[/green] Parsed {len(parseable)} files, "
             f"found {len(self.symbol_table.class_index)} classes, "
             f"{len(self.symbol_table.endpoint_index)} endpoints"
         )
@@ -496,16 +509,23 @@ class Pipeline:
             f"and {method_summaries} method summaries"
         )
 
-    def _generate_docs(self, only_files: set[Path] | None = None) -> list[Path]:
+    def _generate_docs(
+        self,
+        only_files: set[Path] | None = None,
+        previous_overviews: dict[str, str] | None = None,
+    ) -> list[Path]:
         """Generate markdown documentation."""
         if not self.symbol_table.files:
             self.console.print("[yellow]No symbols to document[/yellow]")
             return []
 
-        generator = MarkdownGenerator(self.config.output, self.symbol_table)
+        generator = MarkdownGenerator(
+            self.config.output, self.symbol_table, previous_overviews=previous_overviews
+        )
 
         with self.console.status("[bold green]Generating documentation..."):
             generated = generator.generate_all(only_files=only_files)
+            self._overviews = generator.overview_hashes
 
         self.console.print(f"[green]OK[/green] Generated {len(generated)} documentation files")
         return generated
@@ -527,9 +547,10 @@ class Pipeline:
             self.cache.update_file(file, symbols=symbols, output_path=rel_out)
 
         if generated is not None:
+            self.cache.load().overview_hashes = self._overviews
             self.cache.set_output_metadata(
                 self._output_signature(),
-                self._collect_moc_rel_paths(generated),
+                sorted(p for p in self._overviews if Path(p).name.startswith("MOC - ")),
             )
 
         self.cache.save()

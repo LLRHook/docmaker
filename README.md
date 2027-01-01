@@ -101,6 +101,26 @@ docmaker generate /path/to/source -o /path/to/output
 docmaker generate /path/to/source --no-llm
 ```
 
+### Review an incremental build
+
+Run this command before and after an edit, using the same repository and output directory.
+
+```bash
+docmaker generate ./my-repo -o ./vault --no-llm --incremental --changes > changes.json
+```
+
+Progress and page counts go to stderr. The JSON on stdout lists sorted, relative paths.
+
+- `sources` groups repository files by `added`, `modified`, `removed` and `unchanged`.
+  A rename appears as a removal and an addition. Newly ignored sources count as removed.
+- `docs` groups Markdown pages by `written`, `reused` and `removed`. A changed import
+  can rewrite an unchanged source's **Used By** section. Index and package pages
+  keep their timestamps when only the generation date would change.
+
+The report uses the existing crawl and checks cached output paths directly, so it
+can restore missing pages without walking the vault. It reports writes, not a text
+diff. Use `--full` without `--changes` to replace manually edited pages.
+
 ### Scan Repository
 
 ```bash
