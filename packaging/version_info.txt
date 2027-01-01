@@ -1,6 +1,6 @@
 # UTF-8
 #
-# Windows version info file for Docmaker
+# Windows version template rendered by docmaker.spec
 # Used by PyInstaller to set executable properties
 #
 # VSVersionInfo format docs:
@@ -9,8 +9,8 @@
 VSVersionInfo(
     ffi=FixedFileInfo(
         # Version numbers (Major, Minor, Patch, Build)
-        filevers=(0, 1, 0, 0),
-        prodvers=(0, 1, 0, 0),
+        filevers=@FILE_VERSION@,
+        prodvers=@FILE_VERSION@,
         # File flags
         mask=0x3f,
         flags=0x0,
@@ -31,12 +31,12 @@ VSVersionInfo(
                     [
                         StringStruct("CompanyName", "Docmaker"),
                         StringStruct("FileDescription", "Docmaker - Code Knowledge Graph"),
-                        StringStruct("FileVersion", "0.1.0"),
+                        StringStruct("FileVersion", "@PRODUCT_VERSION@"),
                         StringStruct("InternalName", "Docmaker"),
                         StringStruct("LegalCopyright", "MIT License"),
                         StringStruct("OriginalFilename", "Docmaker.exe"),
                         StringStruct("ProductName", "Docmaker"),
-                        StringStruct("ProductVersion", "0.1.0"),
+                        StringStruct("ProductVersion", "@PRODUCT_VERSION@"),
                     ],
                 )
             ]

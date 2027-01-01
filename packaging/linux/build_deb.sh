@@ -3,11 +3,11 @@
 # Run this AFTER running the main build script
 #
 # Usage: ./packaging/linux/build_deb.sh [version]
-#   version: Package version (default: 0.1.0)
+#   version: Package version (default: 1.0.0)
 
 set -e
 
-VERSION="${1:-0.1.0}"
+VERSION="${1:-1.0.0}"
 ARCH="amd64"
 PACKAGE_NAME="docmaker"
 
