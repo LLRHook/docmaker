@@ -2,9 +2,11 @@
 
 import json
 import os
+import re
 from inspect import signature
 from pathlib import Path
 from unittest.mock import patch
+from urllib.parse import unquote
 
 import pytest
 import yaml
@@ -86,9 +88,14 @@ def test_nested_ignored_and_literal_paths_one_walk_per_run(project):
     put(repo / "tests/specimen.py", "pass\n")
     name = "src/space [red]/[draft] café #1 (a+b)"
     source = put(repo / (name + ".py"), "def card(): return 1\n")
-    with patch("os.walk", wraps=os.walk) as walk:
+    with patch("os.scandir", wraps=os.scandir) as scan:
         first = report(repo, vault)
-        assert walk.call_count == 1
+        assert [Path(call.args[0]) for call in scan.call_args_list] == [
+            repo,
+            repo / "src",
+            repo / "src/space [red]",
+            repo / "tests",
+        ]
     assert first["sources"] == {
         "added": [name + ".py", "tests/specimen.py"],
         "modified": [],
@@ -109,12 +116,17 @@ def test_nested_ignored_and_literal_paths_one_walk_per_run(project):
     cache = repo / ".docmaker_cache.json"
     before = cache.read_bytes()
     with (
-        patch("os.walk", wraps=os.walk) as walk,
+        patch("os.scandir", wraps=os.scandir) as scan,
         patch.object(FileCrawler, "_compute_hash", side_effect=AssertionError),
         patch.object(get_parser_registry(), "parse", side_effect=AssertionError),
     ):
         second = report(repo, vault)
-        assert walk.call_count == 1
+        assert [Path(call.args[0]) for call in scan.call_args_list] == [
+            repo,
+            repo / "src",
+            repo / "src/space [red]",
+            repo / "tests",
+        ]
     assert second["sources"]["unchanged"] == first["sources"]["added"]
     assert second["docs"] == {"written": [], "removed": [], "reused": first["docs"]["written"]}
     assert cache.read_bytes() == before
@@ -246,3 +258,162 @@ def test_failed_parse_does_not_publish_changes_or_discard_previous_build(project
     assert (repo / ".docmaker_cache.json").read_bytes() == before
     assert (vault / "note.md").is_file()
     assert report(repo, vault)["sources"]["modified"] == ["note.py"]
+
+
+def source_pages(vault: Path) -> dict[str, Path]:
+    pages = {}
+    for path in vault.rglob("*.md"):
+        content = path.read_text(encoding="utf-8")
+        if content.startswith("---\n"):
+            fields = yaml.safe_load(content.split("---\n", 2)[1])
+            if "path" in fields:
+                assert fields["path"] not in pages
+                pages[fields["path"]] = path
+    return pages
+
+
+def test_shared_stem_appears_and_disappears_without_losing_a_page(project):
+    repo, vault = project
+    first = put(repo / "Tile.py", "def pile(): return 1\n")
+    report(repo, vault)
+    assert source_pages(vault) == {"Tile.py": vault / "Tile.md"}
+    other = put(repo / "Tile.java", "class Card {}\n")
+    registry = get_parser_registry()
+    with patch.object(registry, "parse", wraps=registry.parse) as parse:
+        added = report(repo, vault)
+    assert parse.call_count == 1
+    assert added["sources"]["unchanged"] == [first.name]
+    assert "Tile.md" in added["docs"]["removed"]
+    both = source_pages(vault)
+    assert set(both) == {first.name, other.name}
+    assert len(set(both.values())) == 2
+    assert all(p.name.startswith("Source - Tile.") for p in both.values())
+    assert "def pile" in both[first.name].read_text(encoding="utf-8")
+    assert "Card" in both[other.name].read_text(encoding="utf-8")
+    assert report(repo, vault)["docs"]["written"] == []
+
+    with patch.object(registry, "parse", side_effect=AssertionError):
+        both[other.name].unlink()
+        assert report(repo, vault)["docs"]["written"] == [both[other.name].name]
+        other.unlink()
+        deleted = report(repo, vault)
+    assert deleted["sources"]["removed"] == [other.name]
+    assert {p.name for p in both.values()} <= set(deleted["docs"]["removed"])
+    assert source_pages(vault) == {"Tile.py": vault / "Tile.md"}
+    assert report(repo, vault)["docs"]["written"] == []
+
+
+@pytest.mark.parametrize("mirror", [True, False])
+def test_source_pages_share_no_names_with_the_vault_navigation(project, mirror):
+    repo, vault = project
+    inputs = ["index.py", "MOC - stats.py", "stats.py", "endpoints.py", "a/card.py", "b/card.py"]
+    for i, name in enumerate(inputs):
+        put(repo / name, f"def visit_{i}(): return {i}\n")
+    config = put(
+        repo / "layout.yml", f"output:\n  mirror_source_structure: {str(mirror).lower()}\n"
+    )
+    args = ["-c", str(config)]
+    result = report(repo, vault, *args)
+    pages = source_pages(vault)
+    assert sorted(pages) == sorted(inputs)
+    assert len(set(pages.values())) == len(inputs)
+    assert (vault / "index.md").is_file()
+    stats = (vault if mirror else vault / "stats") / "MOC - stats.md"
+    assert stats.is_file()
+    assert (vault / "index.md") not in pages.values()
+    assert stats not in pages.values()
+    assert (vault / "endpoints.md") not in pages.values()
+    assert pages["stats.py"] == vault / "stats.md"
+    for i, name in enumerate(inputs):
+        assert f"visit_{i}" in pages[name].read_text(encoding="utf-8")
+        if not mirror:
+            assert pages[name].parent == vault
+    # Each source has an unambiguous relative link from its own package map.
+    maps = [p for p in vault.rglob("MOC - *.md")]
+
+    linked = set()
+    for page in maps:
+        text = page.read_text(encoding="utf-8")
+        for link in re.findall(r"\]\(([^)]+\.md)\)", text):
+            target = (page.parent / unquote(link)).resolve()
+            assert target.is_file()
+            linked.add(target)
+    assert set(pages.values()) - {pages["stats.py"]} <= linked
+    second = report(repo, vault, *args)
+    assert second["docs"]["reused"] == result["docs"]["written"]
+    assert len(second["docs"]["reused"]) == len(list(vault.rglob("*.md")))
+
+
+def test_cache_migrates_old_layout_without_reparsing_or_erasing_handwritten_pages(project):
+    repo, vault = project
+    put(repo / "index.py", "def sample(): pass\n")
+    report(repo, vault)
+    cache_path = repo / ".docmaker_cache.json"
+    cache = json.loads(cache_path.read_text(encoding="utf-8"))
+    signature = json.loads(cache["output_signature"])
+    del signature["page_layout"]
+    cache["output_signature"] = json.dumps(signature)
+    cache["entries"]["index.py"]["output_path"] = "index.md"
+    source_pages(vault)["index.py"].unlink()
+    cache_path.write_text(json.dumps(cache), encoding="utf-8")
+    keep = put(vault / "Source - hand written.md", "personal notes\n")
+    with patch.object(get_parser_registry(), "parse", side_effect=AssertionError):
+        result = report(repo, vault)
+    assert result["sources"]["unchanged"] == ["index.py"]
+    assert "index.md" in result["docs"]["written"]
+    assert source_pages(vault)["index.py"] != vault / "index.md"
+    assert keep.read_text(encoding="utf-8") == "personal notes\n"
+
+
+def test_failed_read_is_not_a_deletion(project):
+    repo, vault = project
+    file = put(repo / "note.py", "def plain(): pass\n")
+    report(repo, vault)
+    page = vault / "note.md"
+    cache = repo / ".docmaker_cache.json"
+    before = (page.read_bytes(), cache.read_bytes())
+    put(file, "def revised(): return True\n")
+    with patch.object(FileCrawler, "_compute_hash", side_effect=PermissionError("busy")):
+        result = generate(repo, vault, "--incremental", "--changes")
+    assert result.exit_code != 0
+    assert (page.read_bytes(), cache.read_bytes()) == before
+    assert report(repo, vault)["sources"]["modified"] == ["note.py"]
+
+
+def test_packages_with_the_same_leaf_keep_distinct_parent_links(project):
+    repo, vault = project
+    for team in ("east", "west"):
+        put(repo / f"{team}.java", f"package {team}.model; class Line{team} {{}}\n")
+    first = report(repo, vault)
+    maps = list(vault.glob("MOC - model - *.md"))
+    assert len(maps) == 2
+    for page in maps:
+        text = page.read_text(encoding="utf-8")
+        meta = yaml.safe_load(text.split("---\n", 2)[1])
+        parent, leaf = meta["package"].split(".")
+        assert leaf == "model"
+        assert f"**Parent:** [[MOC - {parent}]]" in text
+        parent_text = (vault / parent / f"MOC - {parent}.md").read_text(encoding="utf-8")
+        assert f"[[{page.stem}]]" in parent_text
+    assert report(repo, vault)["docs"]["reused"] == first["docs"]["written"]
+
+
+def test_mirror_to_flat_and_back_keeps_both_sources_and_only_removes_owned_pages(project):
+    repo, vault = project
+    for n in ["red", "blue"]:
+        put(repo / n / "Note.py", f"def {n}(): pass\n")
+    report(repo, vault)
+    assert (vault / "red/Note.md").is_file()
+    assert (vault / "blue/Note.md").is_file()
+    keep = put(vault / "Source - Note.py - collection.md", "an independent note\n")
+    config = put(repo / "flat.yaml", "output:\n  mirror_source_structure: false\n")
+    with patch.object(get_parser_registry(), "parse", side_effect=AssertionError):
+        flat = report(repo, vault, "-c", str(config))
+        assert {"red/Note.md", "blue/Note.md"} <= set(flat["docs"]["removed"])
+        pages = source_pages(vault)
+        assert set(pages) == {"red/Note.py", "blue/Note.py"}
+        assert all(page.parent == vault for page in pages.values())
+        mirror = report(repo, vault)
+        assert {page.name for page in pages.values()} <= set(mirror["docs"]["removed"])
+        assert set(source_pages(vault).values()) == {vault / "red/Note.md", vault / "blue/Note.md"}
+    assert keep.read_text(encoding="utf-8") == "an independent note\n"

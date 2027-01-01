@@ -3,7 +3,11 @@
 from __future__ import annotations
 
 import hashlib
+import logging
 import os
+import stat
+from collections.abc import Iterator
+from itertools import islice
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -14,6 +18,9 @@ from docmaker.models import FileCategory, Language, SourceFile
 
 if TYPE_CHECKING:
     from docmaker.cache import CacheManager
+
+
+logger = logging.getLogger(__name__)
 
 
 class FileCrawler:
@@ -27,6 +34,7 @@ class FileCrawler:
         )
         self._gitignore_spec: pathspec.PathSpec | None = None
         self._custom_spec: pathspec.PathSpec | None = None
+        self.unavailable: set[Path] = set()
         self._load_ignore_patterns()
 
     def _load_ignore_patterns(self) -> None:
@@ -75,27 +83,59 @@ class FileCrawler:
                 "gitignore", self.config.crawler.custom_ignore_patterns
             )
 
-    def _should_ignore(self, path: Path, is_dir: bool = False) -> bool:
-        """Check if a path should be ignored based on patterns."""
-        try:
-            relative = path.relative_to(self.source_dir)
-            relative_str = relative.as_posix()
-        except ValueError:
-            return True
-
-        candidates = (relative_str, f"{relative_str}/") if is_dir else (relative_str,)
-
-        if self._gitignore_spec and any(self._gitignore_spec.match_file(c) for c in candidates):
-            return True
-
-        if self._custom_spec and any(self._custom_spec.match_file(c) for c in candidates):
-            return True
-
+    def _ignored(self, relative: Path, *, directory: bool = False) -> bool:
+        name = relative.as_posix()
+        for spec in (self._gitignore_spec, self._custom_spec):
+            if spec and (spec.match_file(name) or (directory and spec.match_file(name + "/"))):
+                return True
         return False
 
-    def _is_relevant_extension(self, path: Path) -> bool:
-        """Check if the file has a relevant extension."""
-        return path.suffix.lower() in self._include_extensions
+    def _skip(self, relative: Path, error: Exception) -> None:
+        self.unavailable.add(relative)
+        logger.warning("Skipping unavailable source file %s: %s", relative, error)
+
+    def _entries(self) -> Iterator[tuple[Path, Path, os.stat_result]]:
+        """Read one directory at a time and reuse its file metadata when available."""
+        remaining = [Path()]
+        while remaining:
+            parent = remaining.pop()
+            # A failed directory scan must not turn every missing child into a deletion.
+            with os.scandir(self.source_dir / parent) as scan:
+                entries = sorted(scan, key=lambda e: e.name)
+            children: list[Path] = []
+            for entry in entries:
+                if entry.is_dir(follow_symlinks=False):
+                    relative = parent / entry.name
+                    if self._ignored(relative, directory=True):
+                        continue
+                    if os.name == "nt":
+                        info = entry.stat(follow_symlinks=False)
+                        if getattr(info, "st_reparse_tag", 0) == stat.IO_REPARSE_TAG_MOUNT_POINT:
+                            continue
+                    children.append(relative)
+                    continue
+
+                relative = parent / entry.name
+                if relative.suffix.lower() not in self._include_extensions or self._ignored(
+                    relative
+                ):
+                    continue
+
+                path = Path(entry.path)
+                try:
+                    info = entry.stat(follow_symlinks=False)
+                    if stat.S_ISLNK(info.st_mode):
+                        target = path.resolve(strict=True)
+                        if not target.is_relative_to(self.source_dir):
+                            continue
+                        if self._ignored(target.relative_to(self.source_dir)):
+                            continue
+                        info = target.stat()
+                    if stat.S_ISREG(info.st_mode):
+                        yield path, relative, info
+                except (OSError, RuntimeError) as exc:
+                    self._skip(relative, exc)
+            remaining.extend(reversed(children))
 
     def _compute_hash(self, path: Path) -> str:
         """Compute SHA256 hash of file contents."""
@@ -107,16 +147,8 @@ class FileCrawler:
 
     def _read_header(self, path: Path, num_lines: int) -> str:
         """Read the first N lines of a file for classification."""
-        lines = []
-        try:
-            with open(path, encoding="utf-8", errors="replace") as f:
-                for i, line in enumerate(f):
-                    if i >= num_lines:
-                        break
-                    lines.append(line)
-        except Exception:
-            pass
-        return "".join(lines)
+        with open(path, encoding="utf-8", errors="replace") as f:
+            return "".join(islice(f, num_lines))
 
     def _categorize_by_path(self, path: Path) -> FileCategory:
         """Quick categorization based on file path patterns."""
@@ -198,64 +230,47 @@ class FileCrawler:
         files: list[SourceFile] = []
         max_size = self.config.crawler.max_file_size_kb * 1024
 
-        for root, dirs, filenames in os.walk(self.source_dir):
-            root_path = Path(root)
-
-            dirs[:] = sorted(d for d in dirs if not self._should_ignore(root_path / d, is_dir=True))
-
-            for filename in sorted(filenames):
-                file_path = root_path / filename
-
-                if not self._is_relevant_extension(file_path):
-                    continue
-
-                if self._should_ignore(file_path, is_dir=False):
-                    continue
-
+        self.unavailable.clear()
+        for file_path, relative_path, info in self._entries():
+            size_bytes = info.st_size
+            if size_bytes > max_size:
+                continue
+            mtime_ns = info.st_mtime_ns
+            cached = (
+                cache.can_trust_stat(relative_path, size_bytes, mtime_ns)
+                if cache is not None
+                else None
+            )
+            header_content = ""
+            if cached is not None:
+                file_hash = cached.hash
                 try:
-                    stat = file_path.stat()
-                    if stat.st_size > max_size:
-                        continue
-                    size_bytes = stat.st_size
-                    mtime_ns = stat.st_mtime_ns
-                except OSError:
-                    continue
-
-                relative_path = file_path.relative_to(self.source_dir)
-                language = Language.from_extension(file_path.suffix)
-
-                cached = (
-                    cache.can_trust_stat(relative_path, size_bytes, mtime_ns)
-                    if cache is not None
-                    else None
-                )
-
-                if cached is not None:
-                    file_hash = cached.hash
-                    try:
-                        category = FileCategory(cached.category)
-                    except ValueError:
-                        category = self._categorize_by_path(relative_path)
-                    header_content = ""
-                else:
+                    category = FileCategory(cached.category)
+                except ValueError:
                     category = self._categorize_by_path(relative_path)
-                    header_content = ""
+            else:
+                category = self._categorize_by_path(relative_path)
+                try:
+                    file_hash = self._compute_hash(file_path)
                     if self.config.llm.enabled and category == FileCategory.UNKNOWN:
                         header_content = self._read_header(
                             file_path, self.config.crawler.header_lines_for_classification
                         )
-                    file_hash = self._compute_hash(file_path)
+                except OSError as exc:
+                    self._skip(relative_path, exc)
+                    continue
 
-                source_file = SourceFile(
+            files.append(
+                SourceFile(
                     path=file_path,
                     relative_path=relative_path,
-                    language=language,
+                    language=Language.from_extension(file_path.suffix),
                     category=category,
                     size_bytes=size_bytes,
                     hash=file_hash,
                     header_content=header_content,
                     mtime_ns=mtime_ns,
                 )
-                files.append(source_file)
+            )
 
         return files

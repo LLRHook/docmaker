@@ -433,16 +433,16 @@ class TestBoundedWorkAndIndexing:
         crawler = FileCrawler(cfg)
 
         visited_roots: list[Path] = []
-        orig_walk = os.walk
+        orig_scan = os.scandir
 
-        def tracking_walk(top, *args, **kwargs):
-            for root, dirs, files in orig_walk(top, *args, **kwargs):
-                visited_roots.append(Path(root))
-                yield root, dirs, files
+        def tracking_scan(top):
+            visited_roots.append(Path(top))
+            return orig_scan(top)
 
-        with mock.patch("docmaker.crawler.os.walk", side_effect=tracking_walk):
+        with mock.patch("docmaker.crawler.os.scandir", side_effect=tracking_scan):
             found = crawler.crawl()
 
+        assert visited_roots == [tmp_path, tmp_path / "src"]
         assert [f.relative_path.as_posix() for f in found] == ["src/Keep.java"]
         assert not any("generated_out" in p.as_posix() for p in visited_roots)
 

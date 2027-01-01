@@ -11,6 +11,7 @@ from docmaker.cache import CacheManager
 from docmaker.config import DocmakerConfig
 from docmaker.crawler import FileCrawler
 from docmaker.generator.markdown import MarkdownGenerator
+from docmaker.generator.pages import default_page, distinct_page
 from docmaker.llm import FileClassifier, Summarizer
 from docmaker.models import FileCategory, FileSymbols, SourceFile, SymbolTable
 from docmaker.parser.registry import get_parser_registry
@@ -32,11 +33,14 @@ class Pipeline:
         self.symbol_table = SymbolTable()
         self.changes: dict[str, dict[str, list[str]]] | None = None
         self._overviews: dict[str, str] = {}
+        self._moved: list[SourceFile] = []
+        self._pages: dict[Path, Path] = {}
 
     def _output_signature(self) -> str:
         """Build a stable signature of output settings that affect rendered docs."""
         out = self.config.output
         payload = {
+            "page_layout": 3,
             "output_dir": out.output_dir.resolve().as_posix(),
             "mirror_source_structure": out.mirror_source_structure,
             "include_source_snippets": out.include_source_snippets,
@@ -57,15 +61,19 @@ class Pipeline:
         if not isinstance(settings, dict) or settings.get("output_dir") != root.as_posix():
             return set()
 
+        mirror = settings.get("mirror_source_structure", True)
         pages = set()
         for entry in data.entries.values():
             if not entry.output_path:
                 continue
             source = Path(entry.relative_path)
-            if not settings.get("mirror_source_structure", True):
-                source = Path(source.name)
-            if source.name and source.with_suffix(".md") == Path(entry.output_path):
-                pages.add(Path(entry.output_path))
+            if not source.name:
+                continue
+            output = Path(entry.output_path)
+            if output == default_page(source, mirror) or (
+                settings.get("page_layout") == 3 and output == distinct_page(source, mirror)
+            ):
+                pages.add(output)
 
         if data.overview_hashes:
             pages.update(map(Path, data.overview_hashes))
@@ -182,6 +190,8 @@ class Pipeline:
         self.console.print("\n[bold blue]Docmaker - Code to Knowledge Pipeline[/bold blue]\n")
         self.changes = None
         self._overviews = {}
+        self._pages = {}
+        self._moved = []
         self.symbol_table = SymbolTable()
         files = self._crawl_files(use_cache=incremental)
         if not files:
@@ -347,7 +357,9 @@ class Pipeline:
             only_files=only_files,
             previous_overviews=None if output_sig_changed else cache_data.overview_hashes,
         )
-        updated = all_files if output_sig_changed else classified_changed + fallback_parse
+        updated = (
+            all_files if output_sig_changed else classified_changed + fallback_parse + self._moved
+        )
         self._update_cache(updated, generated=generated)
         current = self._cached_docs()
         removed = self._remove_stale_docs(previous - current)
@@ -359,6 +371,12 @@ class Pipeline:
         """Crawl the source directory for files."""
         with self.console.status("[bold green]Scanning repository..."):
             files = self.crawler.crawl(cache=self.cache if use_cache else None)
+            for relative in sorted(self.crawler.unavailable):
+                if self.cache.get_entry(relative):
+                    raise OSError(
+                        f"Previously indexed source is unavailable: {relative}. "
+                        "Keeping the previous build."
+                    )
             self.console.print(f"[green]OK[/green] Found {len(files)} source files")
         return files
 
@@ -523,6 +541,17 @@ class Pipeline:
             self.config.output, self.symbol_table, previous_overviews=previous_overviews
         )
 
+        self._pages = generator.names.paths
+        if only_files is not None:
+            # A new or removed neighbor can change an unchanged source's page.
+            for path, symbols in self.symbol_table.files.items():
+                if path in only_files:
+                    continue
+                relative = symbols.file.relative_path
+                if self.cache.get_output_path(relative) != self._pages[relative].as_posix():
+                    only_files.add(path)
+                    self._moved.append(symbols.file)
+
         with self.console.status("[bold green]Generating documentation..."):
             generated = generator.generate_all(only_files=only_files)
             self._overviews = generator.overview_hashes
@@ -532,14 +561,18 @@ class Pipeline:
 
     def _update_cache(self, files: list[SourceFile], generated: list[Path] | None = None) -> None:
         """Update the cache with processed files, symbols, and output metadata."""
-        generator = MarkdownGenerator(self.config.output, self.symbol_table)
         output_root = self.config.output.output_dir.resolve()
 
         for file in files:
             symbols = self.symbol_table.files.get(file.path)
             rel_out: Path | None = None
             if symbols is not None:
-                out_path = generator.get_output_path(symbols).resolve()
+                page = self._pages.get(file.relative_path)
+                if page is None:
+                    page = default_page(
+                        file.relative_path, self.config.output.mirror_source_structure
+                    )
+                out_path = (output_root / page).resolve()
                 try:
                     rel_out = out_path.relative_to(output_root)
                 except ValueError:

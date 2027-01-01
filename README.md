@@ -136,6 +136,14 @@ The report uses the existing crawl and checks cached output paths directly, so i
 can restore missing pages without walking the vault. It reports writes, not a text
 diff. Use `--full` without `--changes` to replace manually edited pages.
 
+### Keep separate pages for separate sources
+
+A mirrored vault keeps the original folders. Flat output puts source pages together. If two paths would produce the same Markdown file, Docmaker gives each a name like `Source - Tile.py - 12ab34cd56ef.md` using the start of the original filename and a short, stable suffix derived from its relative path. The source path stays in the page metadata. The same rule protects the index, endpoint list and package maps from being overwritten. Package links point to the actual page when a short name would be ambiguous.
+
+Run an incremental build after adding or removing a file. If pages need new names, Docmaker updates the affected pages and their links even when their source text did not change. The first run after a layout upgrade refreshes generated pages from cached symbols. Keep manual notes outside generated pages.
+
+The scanner visits directories in sorted order. It skips directory links, nonregular files and file links whose targets are outside the selection or ignored. An unavailable previously indexed source stops the build before the old cache or pages are replaced. Restore access and rerun. A newly encountered unreadable file is skipped with a warning.
+
 ### Scan Repository
 
 ```bash
