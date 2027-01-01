@@ -202,6 +202,10 @@ export function App() {
     return () => document.removeEventListener("mousedown", handleClickOutside);
   }, []);
 
+  // Keep this stable. A new function per render would replace the dialog's key
+  // listener while Escape is still being handled, and the dialog would stay open.
+  const closeSettings = useCallback(() => setShowSettings(false), []);
+
   // The field must take focus before its first paint so Escape always reaches it.
   useLayoutEffect(() => {
     if (showPathInput && inputRef.current) {
@@ -622,7 +626,7 @@ export function App() {
       {/* Settings modal */}
       {showSettings !== null && (
         <Suspense fallback={<div role="status">Loading settings…</div>}>
-          <SettingsModal isOpen={showSettings} onClose={() => setShowSettings(false)} />
+          <SettingsModal isOpen={showSettings} onClose={closeSettings} />
         </Suspense>
       )}
 

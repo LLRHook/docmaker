@@ -1,4 +1,4 @@
-import { useState, useCallback, useEffect } from "react";
+import { useState, useCallback, useLayoutEffect } from "react";
 import { useSettings } from "../../contexts/SettingsContext";
 import { GraphSettings } from "./GraphSettings";
 import { AppearanceSettings } from "./AppearanceSettings";
@@ -112,8 +112,9 @@ export function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
   const { resetSettings, isLoading } = useSettings();
   const [isResetting, setIsResetting] = useState(false);
 
-  // Handle keyboard shortcut to close
-  useEffect(() => {
+  // Handle keyboard shortcut to close. Listen before the first paint, because
+  // Preact runs useEffect later and can miss Escape.
+  useLayoutEffect(() => {
     if (!isOpen) return;
 
     const handleKeyDown = (e: KeyboardEvent) => {

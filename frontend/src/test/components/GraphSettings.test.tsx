@@ -78,7 +78,7 @@ describe("GraphSettings", () => {
     expect(scrollSpeedSlider).toHaveValue(String(DEFAULT_SETTINGS.graphView.scrollSpeed));
 
     // Change the value
-    fireEvent.change(scrollSpeedSlider, { target: { value: "0.5" } });
+    fireEvent.input(scrollSpeedSlider, { target: { value: "0.5" } });
 
     // Verify the display updates
     expect(screen.getByText("0.50")).toBeInTheDocument();
@@ -103,7 +103,7 @@ describe("GraphSettings", () => {
     expect(zoomSlider).toHaveValue(String(DEFAULT_SETTINGS.graphView.zoomSensitivity));
 
     // Change the value
-    fireEvent.change(zoomSlider, { target: { value: "0.35" } });
+    fireEvent.input(zoomSlider, { target: { value: "0.35" } });
 
     // Verify the display updates
     expect(screen.getByText("0.35")).toBeInTheDocument();
