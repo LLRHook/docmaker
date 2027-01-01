@@ -1,0 +1,161 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta name="color-scheme" content="light" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'"
+    />
+    <title>Import map · Docmaker</title>
+    <style>
+      /* STYLE */
+    </style>
+  </head>
+  <body>
+    <a href="#trace" class="skip">Skip to the selected file</a>
+    <header>
+      <div class="brand">
+        <svg viewBox="0 0 38 38" width="35" height="35" aria-hidden="true">
+          <path
+            d="M7 31V19C7 9 18 12 18 6M7 19C7 11 30 22 30 8"
+            fill="none"
+            stroke="#8ee4d0"
+            stroke-width="3"
+            stroke-linecap="round"
+          />
+          <circle cx="7" cy="30" r="4.5" fill="#ffb996" />
+          <circle cx="18" cy="6" r="4" fill="#fff" />
+          <circle cx="30" cy="8" r="4" fill="#fff" />
+        </svg>
+        <b>Docmaker</b><span>Import map</span>
+      </div>
+      <button id="save" class="save">
+        <svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true">
+          <path
+            d="M10 2v10m-4-4 4 4 4-4M3 13v4h14v-4"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.8"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+          />
+        </svg>
+        Save review
+      </button>
+    </header>
+    <main>
+      <button id="browse" aria-expanded="false" aria-controls="picker">Browse source files</button>
+      <aside aria-label="File picker" id="picker">
+        <div class="picker">
+          <div class="line">
+            <h2>Source files</h2>
+            <span id="count"></span>
+          </div>
+          <label for="search">Find a path, class or function</label>
+          <div class="searchbox">
+            <svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true">
+              <g fill="none" stroke="currentColor" stroke-width="1.7">
+                <circle cx="8" cy="8" r="5.5" />
+                <path d="m12 12 5 5" />
+              </g>
+            </svg>
+            <input
+              type="search"
+              id="search"
+              autocomplete="off"
+              spellcheck="false"
+              placeholder="Search files and symbols"
+            />
+          </div>
+          <div class="line listmeta">
+            <span id="found" role="status"></span><span>Importers</span>
+          </div>
+        </div>
+        <ul id="files" aria-label="Sources by direct importer count"></ul>
+        <div class="pager" id="filepager">
+          <button id="earlier" aria-label="Previous files">←</button>
+          <span id="filepage"></span>
+          <button id="later" aria-label="More files">→</button>
+        </div>
+        <div class="empty" id="nofiles" hidden>
+          No matching files. <button id="reset">Clear search</button>
+        </div>
+      </aside>
+      <article>
+        <div class="hero">
+          <div>
+            <div class="line eyebrow">
+              <span id="lang"></span><button id="back" hidden>← Previous file</button>
+            </div>
+            <h1 id="trace" tabindex="-1"></h1>
+            <p id="path"></p>
+            <p id="symbols"></p>
+          </div>
+          <figure id="map" hidden>
+            <svg viewBox="0 0 240 116" aria-hidden="true" id="network"></svg>
+            <figcaption>One dot per file</figcaption>
+          </figure>
+        </div>
+        <div class="tools">
+          <div role="group" aria-label="Direction">
+            <button id="used" aria-pressed="true">Used by</button>
+            <button id="uses" aria-pressed="false">Imports</button>
+          </div>
+          <label class="direct"><input id="direct" type="checkbox" />Direct only</label>
+        </div>
+        <section aria-labelledby="result">
+          <h2 id="result" aria-live="polite"></h2>
+          <p id="intro"></p>
+          <div id="refine" hidden>
+            <label for="within">Find a result</label>
+            <input
+              type="search"
+              id="within"
+              placeholder="Filter by path or symbol"
+              autocomplete="off"
+              spellcheck="false"
+            />
+            <p id="shown" role="status"></p>
+          </div>
+          <div id="rows"></div>
+          <div class="pager" id="linkpager">
+            <button id="prev">← Previous</button>
+            <span id="linkpage"></span>
+            <button id="next">Next →</button>
+          </div>
+        </section>
+        <details id="coverage">
+          <summary>How the map was built</summary>
+          <p id="counts"></p>
+          <p>
+            Each line connects an import statement with a unique class or function in the same
+            language. A path is one shortest chain of matching imports. Multiple paths and cycles
+            count each file once.
+          </p>
+          <p>
+            The map leaves out wildcards, ambiguous names and imports without a matching qualified
+            name. Same-package references and dynamic calls can be missing. Use these results to
+            pick files to review. An empty list cannot prove that a change is safe.
+          </p>
+          <p id="gaps"></p>
+          <p>
+            This snapshot uses the last generated cache. It includes paths and symbol names. Keep
+            the HTML and Markdown private. Refresh the documentation and export again after edits.
+          </p>
+        </details>
+        <div class="foot"><span>Offline snapshot</span><span id="saved" role="status"></span></div>
+      </article>
+    </main>
+    <noscript
+      >Open this offline report with JavaScript enabled to explore its import paths.</noscript
+    >
+    <script type="application/json" id="data">
+      <!-- DATA -->
+    </script>
+    <script>
+      /* SCRIPT */
+    </script>
+  </body>
+</html>

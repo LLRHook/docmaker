@@ -144,6 +144,21 @@ Run an incremental build after adding or removing a file. If pages need new name
 
 The scanner visits directories in sorted order. It skips directory links, nonregular files and file links whose targets are outside the selection or ignored. An unavailable previously indexed source stops the build before the old cache or pages are replaced. Restore access and rerun. A newly encountered unreadable file is skipped with a warning.
 
+### Find files to review after a change
+
+After generating documentation, use the same source folder and configuration to export an offline import map.
+
+```bash
+docmaker generate ./my-repo -o ./vault --no-llm
+docmaker impact ./my-repo -o imports.html
+```
+
+Open `imports.html` in a browser. Find a file or symbol, choose **Used by** to see its importers, then open a path for the statements and line numbers. **Imports** follows the chain in the other direction. Each file appears once, with one shortest path through the graph. **Save review** downloads a Markdown list for the selected direction and depth, including matches outside the current results filter and page.
+
+The map reads the last cache and does no fresh scan or model call. Refresh the documentation after edits. Choose a new report name on each export. Keep it private because it includes relative source paths, languages, symbol names and import relationships. It omits source bodies and generated summaries.
+
+Only explicit imports with one matching qualified class or top-level function in the same language create a connection. For instance, `import northline.pricing.FareTable` can match a Java class named `FareTable` in `northline.pricing`. Wildcards, ambiguous names, relative paths, implicit dependencies and dynamic calls can be missing. Treat the list as a starting point for review.
+
 ### Scan Repository
 
 ```bash

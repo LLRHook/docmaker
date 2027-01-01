@@ -257,5 +257,36 @@ def clear_cache(source_dir: Path, config: Path | None) -> None:
         sys.exit(1)
 
 
+@main.command()
+@click.argument("source_dir", type=click.Path(exists=True, file_okay=False, path_type=Path))
+@click.option("-c", "--config", type=click.Path(exists=True, dir_okay=False, path_type=Path))
+@click.option(
+    "-o",
+    "--output",
+    required=True,
+    type=click.Path(dir_okay=False, path_type=Path),
+    help="Create a new, standalone HTML file for this snapshot.",
+)
+def impact(source_dir: Path, config: Path | None, output: Path) -> None:
+    """Explore explicit imports in the last generated snapshot without scanning again."""
+    from docmaker.cache import CacheManager
+    from docmaker.impact import render_impact
+
+    if output.suffix.lower() != ".html":
+        raise click.UsageError("Choose an output filename ending in .html.")
+    try:
+        settings = DocmakerConfig.load(config)
+        cache = CacheManager(source_dir / settings.cache_file).load()
+        page = render_impact(cache)
+        with output.open("x", encoding="utf-8", newline="\n") as stream:
+            stream.write(page)
+    except FileExistsError as exc:
+        raise click.ClickException("File exists. Choose a new report name.") from exc
+    except (OSError, ValueError, TypeError, KeyError) as exc:
+        raise click.ClickException(str(exc)) from exc
+
+    click.echo(f"Wrote {output}. This private snapshot includes relative paths and symbol names.")
+
+
 if __name__ == "__main__":
     main()
