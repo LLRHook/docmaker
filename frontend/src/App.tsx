@@ -1,11 +1,9 @@
-import { useState, useCallback, useEffect, useRef, useMemo } from "react";
-import { GraphView, type GraphViewHandle } from "./components/GraphView";
+import { lazy, Suspense, useState, useCallback, useEffect, useLayoutEffect, useRef, useMemo } from "react";
+import { GraphView, type GraphViewHandle } from "./components/LazyGraphView";
 import { RecentProjects } from "./components/RecentProjects";
 import { Sidebar, type FilterState, type SidebarHandle } from "./components/Sidebar";
 import { StatusBar } from "./components/StatusBar";
-import { NodeDetails } from "./components/NodeDetails";
 import { ResizablePanel } from "./components/ResizablePanel";
-import { SettingsModal } from "./components/settings";
 import { BreadcrumbTrail } from "./components/BreadcrumbTrail";
 import { KeyboardShortcutHelp } from "./components/KeyboardShortcutHelp";
 import { OnboardingWizard } from "./components/OnboardingWizard";
@@ -27,6 +25,12 @@ import { createLogger } from "./utils/logger";
 import { markStart, markEnd, clearMetrics } from "./utils/perf";
 
 const logger = createLogger("App");
+const NodeDetails = lazy(() =>
+  import("./components/NodeDetails").then(({ NodeDetails }) => ({ default: NodeDetails }))
+);
+const SettingsModal = lazy(() =>
+  import("./components/settings/SettingsModal").then(({ SettingsModal }) => ({ default: SettingsModal }))
+);
 
 type AppStatus = "idle" | "scanning" | "parsing" | "generating" | "ready" | "error";
 
@@ -36,6 +40,7 @@ export function App() {
   const { isAvailable, selectFolder, parseOnly, openFile, clearCaches } = usePyloid();
   const { settings, updateCategory } = useSettings();
 
+  const [projectVersion, setProjectVersion] = useState(0);
   const [projectPath, setProjectPath] = useState<string | null>(null);
   const [graph, setGraph] = useState<CodeGraph>({ nodes: [], edges: [] });
   const [status, setStatus] = useState<AppStatus>("idle");
@@ -55,7 +60,8 @@ export function App() {
   const [showOpenMenu, setShowOpenMenu] = useState(false);
   const [showPathInput, setShowPathInput] = useState(false);
   const [pathInputValue, setPathInputValue] = useState("");
-  const [showSettings, setShowSettings] = useState(false);
+  // After first open, keep the modal mounted to retain the selected tab.
+  const [showSettings, setShowSettings] = useState<boolean | null>(null);
   const [detailsPanelCollapsed, setDetailsPanelCollapsed] = useState(false);
   const [showKeyboardHelp, setShowKeyboardHelp] = useState(false);
   const [showOnboarding, setShowOnboarding] = useState(() => !settings.general.firstRunCompleted);
@@ -64,6 +70,7 @@ export function App() {
   const graphRef = useRef<GraphViewHandle>(null);
   const sidebarRef = useRef<SidebarHandle>(null);
   const navHistory = useNavigationHistory();
+  const clearHistory = navHistory.clear;
 
   // Check if running in Pyloid (now reactive)
   const pyloidAvailable = isAvailable();
@@ -98,6 +105,11 @@ export function App() {
       logger.info("Project loaded successfully:", result.stats);
       setProjectPath(path);
       setGraph(result.graph);
+      setSelectedNodeId(null);
+      setDetailsNode(null);
+      clearHistory();
+      // Discard previous detail caches even when reloading the same folder.
+      setProjectVersion(version => version + 1);
       setStats({
         files: result.stats.filesParsed,
         classes: result.stats.classesFound,
@@ -125,7 +137,7 @@ export function App() {
       setStatusMessage(err instanceof Error ? err.message : "Unknown error");
       markEnd("app:projectLoad");
     }
-  }, [parseOnly, updateCategory, clearCaches, settings.general.recentProjects]);
+  }, [parseOnly, updateCategory, clearCaches, clearHistory, settings.general.recentProjects]);
 
   const handleBrowseFolder = useCallback(async () => {
     setShowOpenMenu(false);
@@ -185,8 +197,8 @@ export function App() {
     return () => document.removeEventListener("mousedown", handleClickOutside);
   }, []);
 
-  // Focus input when shown
-  useEffect(() => {
+  // The field must take focus before its first paint so Escape always reaches it.
+  useLayoutEffect(() => {
     if (showPathInput && inputRef.current) {
       inputRef.current.focus();
     }
@@ -387,6 +399,21 @@ export function App() {
     return () => document.removeEventListener("keydown", handleKeyDown);
   }, []);
 
+  const detailsPanel = (
+    <Suspense fallback={<div role="status" className="p-4">Loading details…</div>}>
+      <NodeDetails
+        key={projectVersion}
+        node={detailsNode}
+        isCollapsed={detailsPanelCollapsed}
+        onToggleCollapse={handleToggleDetailsPanel}
+        onClose={handleCloseDetails}
+        onOpenFile={handleOpenFile}
+        onNavigateToNode={handleNavigateToNode}
+        allNodes={graph.nodes}
+      />
+    </Suspense>
+  );
+
   return (
     <div className="h-screen flex flex-col bg-c-bg text-c-text">
       {/* Header */}
@@ -559,27 +586,9 @@ export function App() {
                 onWidthChange={handleDetailsPanelWidthChange}
                 side="right"
               >
-                <NodeDetails
-                  node={detailsNode}
-                  isCollapsed={detailsPanelCollapsed}
-                  onToggleCollapse={handleToggleDetailsPanel}
-                  onClose={handleCloseDetails}
-                  onOpenFile={handleOpenFile}
-                  onNavigateToNode={handleNavigateToNode}
-                  allNodes={graph.nodes}
-                />
+                {detailsPanel}
               </ResizablePanel>
-            ) : (
-              <NodeDetails
-                node={detailsNode}
-                isCollapsed={detailsPanelCollapsed}
-                onToggleCollapse={handleToggleDetailsPanel}
-                onClose={handleCloseDetails}
-                onOpenFile={handleOpenFile}
-                onNavigateToNode={handleNavigateToNode}
-                allNodes={graph.nodes}
-              />
-            )}
+            ) : detailsPanel}
           </>
         ) : (
           <RecentProjects
@@ -600,7 +609,11 @@ export function App() {
       />
 
       {/* Settings modal */}
-      <SettingsModal isOpen={showSettings} onClose={() => setShowSettings(false)} />
+      {showSettings !== null && (
+        <Suspense fallback={<div role="status">Loading settings…</div>}>
+          <SettingsModal isOpen={showSettings} onClose={() => setShowSettings(false)} />
+        </Suspense>
+      )}
 
       {/* Keyboard shortcut help overlay */}
       <KeyboardShortcutHelp isOpen={showKeyboardHelp} onClose={() => setShowKeyboardHelp(false)} />

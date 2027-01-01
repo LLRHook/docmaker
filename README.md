@@ -60,6 +60,21 @@ docmaker app
 
 The desktop app provides a visual representation of your codebase as an interactive graph. You can explore relationships between classes, interfaces, packages, and REST endpoints.
 
+### Frontend development
+
+The Vite builds use Preact compatibility mode for the React components. The
+welcome screen loads first. Graph layout, settings and syntax highlighting
+load when you use them. Keep the generated assets together so the graph and
+its worker can load the same modules.
+
+From `frontend/`, run `npm ci` and `npm run qa` after installing Playwright's
+Chromium browser. Vitest exercises the React API and Playwright runs the actual
+Vite application. With the Python development dependencies installed, run
+`npm run test:e2e:fullstack` to parse a generated Java project and exercise
+the real graph builder through a temporary local bridge. Set
+`DOCMAKER_E2E_PYTHON` to select a Python interpreter or `DOCMAKER_E2E_PROJECT`
+to use your own large Java project with over 100 classes and a REST endpoint.
+
 ### Key Features
 
 - **Interactive Graph**: Zoom, pan, and drag nodes to explore your codebase structure

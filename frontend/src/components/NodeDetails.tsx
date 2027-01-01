@@ -1,4 +1,4 @@
-import { memo, useEffect, useState, useCallback, useMemo } from "react";
+import { memo, useEffect, useState, useMemo } from "react";
 import type { GraphNode, ClassDetails, EndpointDetails, FieldInfo, MethodInfo, CategorizedParameter, ParameterCategory, AnnotationInfo } from "../types/graph";
 import { usePyloid } from "../hooks/usePyloid";
 import { SourcePreview } from "./SourcePreview";
@@ -66,28 +66,59 @@ interface NodeDetailsProps {
   allNodes: GraphNode[];
 }
 
-export const NodeDetails = memo(function NodeDetails({
+// Keep the first matching type, as the original graph traversal did. Build the
+// lookup once per graph instead of walking all nodes for every displayed type.
+function indexTypes(nodes: GraphNode[]) {
+  const types = new Map<string, GraphNode>();
+  for (const node of nodes) {
+    if (node.type !== "class" && node.type !== "interface") continue;
+    if (!types.has(node.label)) types.set(node.label, node);
+    const fqn = node.metadata.fqn;
+    if (fqn && !types.has(fqn)) types.set(fqn, node);
+  }
+  return types;
+}
+
+export const NodeDetails = memo(function NodeDetails(props: NodeDetailsProps) {
+  const types = useMemo(() => indexTypes(props.allNodes), [props.allNodes]);
+  const { getClassDetails, getEndpointDetails } = usePyloid();
+  // Caches belong to the project. Pending results and expanded sections belong
+  // to the selection and must not appear under a different node's heading.
+  return (
+    <SelectionDetails
+      key={props.node?.id}
+      {...props}
+      types={types}
+      getClassDetails={getClassDetails}
+      getEndpointDetails={getEndpointDetails}
+    />
+  );
+});
+
+type SelectionProps = NodeDetailsProps &
+  Pick<ReturnType<typeof usePyloid>, "getClassDetails" | "getEndpointDetails"> & {
+    types: Map<string, GraphNode>;
+  };
+
+function SelectionDetails({
   node,
   isCollapsed,
   onToggleCollapse,
   onClose,
   onOpenFile,
   onNavigateToNode,
-  allNodes,
-}: NodeDetailsProps) {
+  types,
+  getClassDetails,
+  getEndpointDetails,
+}: SelectionProps) {
   const [classDetails, setClassDetails] = useState<ClassDetails | null>(null);
   const [endpointDetails, setEndpointDetails] = useState<EndpointDetails | null>(null);
   const [requestBodyDetails, setRequestBodyDetails] = useState<ClassDetails | null>(null);
   const [responseTypeDetails, setResponseTypeDetails] = useState<ClassDetails | null>(null);
   const [loading, setLoading] = useState(false);
-  const { getClassDetails, getEndpointDetails } = usePyloid();
 
   useEffect(() => {
-    if (!node) {
-      setClassDetails(null);
-      setEndpointDetails(null);
-      return;
-    }
+    if (!node) return;
 
     const fetchDetails = async () => {
       setLoading(true);
@@ -118,35 +149,24 @@ export const NodeDetails = memo(function NodeDetails({
   }, [node, getClassDetails, getEndpointDetails]);
 
   useEffect(() => {
-    setRequestBodyDetails(null);
-    setResponseTypeDetails(null);
-
     if (!endpointDetails) return;
-
-    const fetchRelatedClasses = async () => {
-      const promises: Promise<void>[] = [];
-
-      if (endpointDetails.requestBody) {
-        promises.push(
-          getClassDetails(endpointDetails.requestBody)
-            .then((details) => { if (!details.error) setRequestBodyDetails(details); })
-            .catch(() => { /* ignore */ })
-        );
-      }
-
-      if (endpointDetails.responseType) {
-        promises.push(
-          getClassDetails(endpointDetails.responseType)
-            .then((details) => { if (!details.error) setResponseTypeDetails(details); })
-            .catch(() => { /* ignore */ })
-        );
-      }
-
-      await Promise.all(promises);
-    };
-
-    fetchRelatedClasses();
-  }, [endpointDetails, getClassDetails]);
+    const pending = new Map<string, Promise<ClassDetails>>();
+    let active = true;
+    function related(name: string | null | undefined, apply: (value: ClassDetails) => void) {
+      // Scalars and external classes have no details in this project's symbol table.
+      const local = name && types.get(name);
+      if (!local) return;
+      const fqn = local.metadata.fqn || local.label;
+      const result = pending.get(fqn) ?? getClassDetails(fqn);
+      pending.set(fqn, result);
+      result.then(details => {
+        if (active && !details.error) apply(details);
+      }).catch(() => { /* The plain type label is still useful. */ });
+    }
+    related(endpointDetails.requestBody, setRequestBodyDetails);
+    related(endpointDetails.responseType, setResponseTypeDetails);
+    return () => { active = false; };
+  }, [endpointDetails, getClassDetails, types]);
 
   const categorizedParams = useMemo(() => {
     if (!endpointDetails) return { path: [], query: [], header: [], body: [] };
@@ -163,25 +183,6 @@ export const NodeDetails = memo(function NodeDetails({
     return grouped;
   }, [endpointDetails]);
 
-  // Find a node by name/fqn to enable navigation
-  const findNodeByName = useCallback(
-    (name: string): GraphNode | null => {
-      // Try exact match on label first
-      let found = allNodes.find((n) => n.label === name);
-      if (found) return found;
-
-      // Try FQN match
-      found = allNodes.find((n) => n.metadata.fqn === name);
-      if (found) return found;
-
-      // Try partial match (class name without package)
-      const simpleName = name.includes(".") ? name.split(".").pop() : name;
-      found = allNodes.find((n) => n.label === simpleName);
-      return found || null;
-    },
-    [allNodes]
-  );
-
   const handleOpenFile = () => {
     if (!node) return;
     const path = node.metadata.path || node.metadata.filePath;
@@ -193,7 +194,7 @@ export const NodeDetails = memo(function NodeDetails({
 
   // Render a clickable link for a type name
   const renderTypeLink = (typeName: string, className?: string) => {
-    const targetNode = findNodeByName(typeName);
+    const targetNode = types.get(typeName) ?? types.get(typeName.slice(typeName.lastIndexOf(".") + 1));
     if (targetNode) {
       return (
         <button
@@ -522,7 +523,7 @@ export const NodeDetails = memo(function NodeDetails({
       </div>
     </div>
   );
-});
+}
 
 // --- Helper Components ---
 
